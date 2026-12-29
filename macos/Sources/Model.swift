@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum Kind: UInt8 { case file, folder, volume, computer, free, unknown }
@@ -14,6 +15,8 @@ struct Flags: OptionSet {
     static let root = Flags(rawValue: 64)
     static let skippedMount = Flags(rawValue: 128)
     static let removed = Flags(rawValue: 256)
+    // Another file already counts some of its disk space, such as the original of an APFS clone.
+    static let sharedBlocks = Flags(rawValue: 512)
 }
 
 // One file or folder. A scan can hold millions of these, so paths are derived from the parents.
@@ -60,9 +63,9 @@ final class Node {
 
     var displayName: String {
         switch kind {
-        case .free: "Free Space"
-        case .unknown: "Unknown"
-        case .computer: "All Locations"
+        case .free: String(localized: "Free Space")
+        case .unknown: String(localized: "Unknown")
+        case .computer: String(localized: "All Locations")
         case .volume where name == "/": FileManager.default.displayName(atPath: "/")
         case .volume: (name as NSString).lastPathComponent
         // The name of a scanned folder is its whole path.
@@ -105,7 +108,7 @@ struct TypeStat: Identifiable {
     var physical: Int64 = 0
     var logical: Int64 = 0
     var color: UInt32 = Palette.other
-    var title: String { name.isEmpty ? "No extension" : "." + name }
+    var title: String { name.isEmpty ? String(localized: "No extension") : "." + name }
     func size(_ logical: Bool) -> Int64 { logical ? self.logical : physical }
 }
 
@@ -115,32 +118,125 @@ struct HardLink {
     let physical: Int64
 }
 
+// Where an APFS file that may share blocks is stored. Copies made with Finder start out as clones, which use no extra space.
+struct BlockMap {
+    let device: Int32
+    let physical: Int64
+    let extents: [Range<Int64>]
+
+    init?(_ descriptor: Int32, device: Int32, physical: Int64, length: Int64) {
+        var extents = [Range<Int64>](), offset: Int64 = 0
+        while offset < length {
+            var position = log2phys()
+            position.l2p_contigbytes = length - offset
+            position.l2p_devoffset = offset
+            guard fcntl(descriptor, F_LOG2PHYS_EXT, &position) == 0, position.l2p_contigbytes > 0 else { break }
+            let start = position.l2p_devoffset, size = position.l2p_contigbytes
+            // Holes in sparse files have no position.
+            if start >= 0 {
+                if let last = extents.last, last.upperBound == start { extents[extents.count - 1] = last.lowerBound..<start + size }
+                else { extents.append(start..<start + size) }
+            }
+            offset += size
+        }
+        guard !extents.isEmpty else { return nil }
+        self.device = device
+        self.physical = physical
+        self.extents = extents
+    }
+}
+
+// Counts every block once, however many files use it. The disk is cut at each start and end of an extent, so files map to whole pieces.
+private struct BlockCounter {
+    private var cuts = [Int32: [Int64]]()
+    private var seen = [Int32: [Bool]]()
+
+    init(_ maps: some Collection<BlockMap>) {
+        for map in maps { for extent in map.extents { cuts[map.device, default: []] += [extent.lowerBound, extent.upperBound] } }
+        for device in Array(cuts.keys) {
+            var list = cuts[device]!, count = 0
+            list.sort()
+            for value in list where count == 0 || list[count - 1] != value { list[count] = value; count += 1 }
+            list.removeLast(list.count - count)
+            cuts[device] = list
+            seen[device] = [Bool](repeating: false, count: count)
+        }
+    }
+
+    // Returns the bytes that earlier files already counted.
+    mutating func add(_ map: BlockMap) -> Int64 {
+        guard let list = cuts[map.device] else { return 0 }
+        var shared: Int64 = 0
+        for extent in map.extents {
+            var low = 0, high = list.count
+            while low < high { let middle = (low + high) / 2; if list[middle] < extent.lowerBound { low = middle + 1 } else { high = middle } }
+            while low + 1 < list.count, list[low] < extent.upperBound {
+                if seen[map.device]![low] { shared += list[low + 1] - list[low] } else { seen[map.device]![low] = true }
+                low += 1
+            }
+        }
+        return shared
+    }
+}
+
+// What a scan found in one folder.
+struct FolderContents {
+    let node: Node
+    let children: [Node]
+    // The folders inside it that are read next.
+    let reading: [Node]
+    let flags: Flags
+    let files: Int
+    let physical: Int64
+    let logical: Int64
+}
+
 struct VolumeSpace {
     var total: Int64
     var free: Int64
 }
 
-// The result of a scan. After it is handed over, only the main thread changes it, and never while a background task reads it.
+// The result of a scan, also while it is running. After it is handed over, only the main thread changes it, and never while a background task reads it.
 final class FileTree {
     let root: Node
     var extensions: [String]
     var links: [ObjectIdentifier: HardLink]
+    var blocks: [ObjectIdentifier: BlockMap]
     var spaces: [ObjectIdentifier: VolumeSpace]
     var types: [TypeStat] = []
     var colors: [UInt32] = []
     var scanned = Date()
     var incomplete = false
     var imported = false
+    // Smaller items were left out of this scan.
+    var minimum: Int64 = 0
+    var isDevice: Bool { root.name.hasPrefix("mtp://") }
+    // Files on a USB device or a server, which only have a name, a size and a date.
+    var isRemote: Bool { root.kind == .volume && root.name.contains("://") }
+    var isLocal: Bool { !imported && !isRemote }
     private(set) var unreadable = 0
     private(set) var useLogical = false
     private var showFree = false
     private var showUnknown = false
     private var removed: [Node] = []
 
-    init(root: Node, extensions: [String] = [""], links: [ObjectIdentifier: HardLink] = [:], spaces: [ObjectIdentifier: VolumeSpace] = [:]) {
+    // A folder that isn't completely read.
+    private struct Reading {
+        // Unread folders in it, including itself.
+        var pending = 1
+        // Every folder inside counts for the same part of the progress, just like the folder itself.
+        var part = 0.0
+        var done = 0.0
+        var changed = false
+    }
+    private var reading: [ObjectIdentifier: Reading] = [:]
+    private var stats: [TypeStat] = []
+
+    init(root: Node, extensions: [String] = [""], links: [ObjectIdentifier: HardLink] = [:], blocks: [ObjectIdentifier: BlockMap] = [:], spaces: [ObjectIdentifier: VolumeSpace] = [:]) {
         self.root = root
         self.extensions = extensions
         self.links = links
+        self.blocks = blocks
         self.spaces = spaces
     }
 
@@ -159,11 +255,15 @@ final class FileTree {
         showFree = free
         showUnknown = unknown
         unreadable = 0
-        var stats = [TypeStat](repeating: TypeStat(id: 0, name: ""), count: extensions.count)
-        for index in stats.indices { stats[index] = TypeStat(id: Int32(index), name: extensions[index]) }
+        var stats = extensions.enumerated().map { TypeStat(id: Int32($0), name: $1) }
         var seen = [Int32: Set<UInt64>]()
-        stats.withUnsafeMutableBufferPointer { total(root, $0, &seen) }
-        types = stats.filter { $0.files > 0 }.sorted { ($0.size(logical), $1.name) > ($1.size(logical), $0.name) }
+        var counter = BlockCounter(blocks.values)
+        stats.withUnsafeMutableBufferPointer { total(root, $0, &seen, &counter) }
+        rank(stats)
+    }
+
+    private func rank(_ stats: [TypeStat]) {
+        types = stats.filter { $0.files > 0 }.sorted { ($0.size(useLogical), $1.name) > ($1.size(useLogical), $0.name) }
         colors = [UInt32](repeating: Palette.other, count: extensions.count)
         for (index, color) in zip(types.indices, Palette.cushion) {
             types[index].color = color
@@ -171,7 +271,7 @@ final class FileTree {
         }
     }
 
-    private func total(_ node: Node, _ stats: UnsafeMutableBufferPointer<TypeStat>, _ seen: inout [Int32: Set<UInt64>]) {
+    private func total(_ node: Node, _ stats: UnsafeMutableBufferPointer<TypeStat>, _ seen: inout [Int32: Set<UInt64>], _ counter: inout BlockCounter) {
         if node.kind == .volume {
             node.children.removeAll { $0.kind == .free || $0.kind == .unknown }
         }
@@ -184,13 +284,18 @@ final class FileTree {
                     child.physical = first ? link.physical : 0
                     if first { child.flags.remove(.sharedLink) } else { child.flags.insert(.sharedLink) }
                 }
+                if !blocks.isEmpty, !child.flags.contains(.sharedLink), let map = blocks[ObjectIdentifier(child)] {
+                    let shared = min(map.physical, counter.add(map))
+                    child.physical = map.physical - shared
+                    if shared > 0 { child.flags.insert(.sharedBlocks) } else { child.flags.remove(.sharedBlocks) }
+                }
                 files += 1
                 let index = Int(child.type)
                 stats[index].files += 1
                 stats[index].physical += child.physical
                 stats[index].logical += child.logical
             } else {
-                total(child, stats, &seen)
+                total(child, stats, &seen, &counter)
                 files += child.files
                 folders += child.folders + 1
             }
@@ -216,7 +321,72 @@ final class FileTree {
         node.logical = size
         node.files = files
         node.folders = folders
+        // A folder can seem empty when all of its files are clones of files elsewhere.
+        if physical == 0, size > 0, node.children.contains(where: { $0.flags.contains(.sharedBlocks) }) { node.flags.insert(.sharedBlocks) } else { node.flags.remove(.sharedBlocks) }
         node.sortChildren(useLogical)
+    }
+
+    // MARK: Running scan
+
+    var isReading: Bool { !reading.isEmpty }
+
+    // How much of a folder is read, or nil if it is complete. The number of folders isn't known in advance, so this is an estimate that only goes up.
+    func progress(_ node: Node) -> Double? { reading.isEmpty ? nil : reading[ObjectIdentifier(node)]?.done }
+
+    func beginReading() {
+        for node in roots { reading[ObjectIdentifier(node)] = Reading() }
+        if root.kind == .computer {
+            root.folders = Int32(roots.count)
+            reading[ObjectIdentifier(root)] = Reading(pending: roots.count, part: 1 / Double(max(1, roots.count)))
+        }
+    }
+
+    // A stopped scan can leave folders that were never read.
+    func endReading() { (reading, stats) = ([:], []) }
+
+    // Adds folders and updates the totals of all folders around them. Hard links and clones count in full until the scan is done.
+    func add(_ folders: [FolderContents], extensions names: [String], logical: Bool) {
+        guard !folders.isEmpty else { return }
+        useLogical = logical
+        extensions = names
+        for index in stats.count..<max(stats.count, names.count) { stats.append(TypeStat(id: Int32(index), name: names[index])) }
+        var changed = [Node]()
+        for folder in folders {
+            folder.node.children = folder.children
+            folder.node.flags.formUnion(folder.flags)
+            for child in folder.children where child.isLeaf {
+                let index = Int(child.type)
+                stats[index].files += 1
+                stats[index].physical += child.physical
+                stats[index].logical += child.logical
+            }
+            for child in folder.reading { reading[ObjectIdentifier(child)] = Reading() }
+            let part = 1 / Double(folder.reading.count + 1)
+            reading[ObjectIdentifier(folder.node)]?.part = part
+            var gain = part
+            let inside = folder.children.count - folder.files
+            var node: Node? = folder.node
+            while let current = node {
+                current.physical += folder.physical
+                current.logical += folder.logical
+                current.files += Int32(folder.files)
+                current.folders += Int32(inside)
+                let id = ObjectIdentifier(current)
+                if var state = reading[id] {
+                    if current !== folder.node { gain *= state.part }
+                    state.pending += folder.reading.count - 1
+                    state.done = min(1, state.done + gain)
+                    if !state.changed { state.changed = true; changed.append(current) }
+                    reading[id] = state.pending > 0 ? state : nil
+                }
+                node = current.parent
+            }
+        }
+        for node in changed {
+            node.sortChildren(logical)
+            reading[ObjectIdentifier(node)]?.changed = false
+        }
+        rank(stats)
     }
 
     func remove(_ nodes: [Node]) {
@@ -224,9 +394,18 @@ final class FileTree {
             let parent = group[0].parent!
             let ids = Set(group.map(ObjectIdentifier.init))
             parent.children.removeAll { ids.contains(ObjectIdentifier($0)) }
-            for node in group { node.flags.insert(.removed) }
+            for node in group {
+                node.flags.insert(.removed)
+                forget(node)
+            }
             removed += group
         }
+    }
+
+    // Removed files no longer take part in counting shared blocks.
+    private func forget(_ node: Node) {
+        guard !blocks.isEmpty else { return }
+        node.visit { if $0.isLeaf { blocks[ObjectIdentifier($0)] = nil } }
     }
 
     // Swaps a folder for a newer scan of the same path and returns the new folder.
@@ -252,9 +431,11 @@ final class FileTree {
         scan.removed.append(scan.root)
         removed.append(old)
         old.flags.insert(.removed)
+        forget(old)
         fresh.parent = old.parent
         if let parent = old.parent, let index = parent.children.firstIndex(where: { $0 === old }) { parent.children[index] = fresh }
         links.merge(scan.links) { $1 }
+        blocks.merge(scan.blocks) { $1 }
         if old.kind == .volume, let space = scan.spaces[ObjectIdentifier(scan.root)] { spaces[ObjectIdentifier(fresh)] = space }
         fresh.visit { if $0.isLeaf { $0.type = map[Int($0.type)] } }
         return fresh
@@ -306,7 +487,9 @@ extension Node {
         return true
     }
 
-    fileprivate func sortChildren(_ logical: Bool) {
+    fileprivate func sortChildren(_ logical: Bool) { Node.sort(&children, logical) }
+
+    static func sort(_ children: inout [Node], _ logical: Bool) {
         guard children.count > 1 else { return }
         for index in 1..<children.count where children[index - 1].size(logical) < children[index].size(logical) {
             children.sort { first, second in

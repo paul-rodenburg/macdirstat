@@ -13,16 +13,21 @@ macOS keeps Mail, Photos and other personal folders closed to apps. To include t
 Choose disks or folders in the start window, drop them on the window or the Dock icon, or use **Services → Scan with MacDirStat** in Finder.
 
 - **All Files** shows every folder by size. **Largest Files** and **Search Results** list files from the whole scan. Right-click the column titles to choose columns.
+- Folders, sizes and the graph fill up during a scan. A ring shows how much of a folder is scanned, and its sizes stay gray until it is complete. You can already open folders and files.
 - The graph can be a treemap, sunburst or flame graph. Click an item to select it in the list, and double-click to zoom in. Select a file type to highlight it.
-- **Duplicates** compares full file contents. **Select Extra Copies** keeps the oldest file of each group. **Share Storage** replaces the copies with APFS clones, so all files stay and use the space once.
-- **Permissions** finds items that everyone can change, that run as another user or that have an unexpected owner. **Storage Age** estimates cloud storage costs by age. **Live Changes** shows files as they change.
+- **Duplicates** compares full file contents. Choose SHA-256, SHA-384 or SHA-512 in **Settings → General**. **Select Extra Copies** keeps the oldest file of each group. **Share Storage** replaces the copies with APFS clones, so all files stay and use the space once.
+- **Permissions** finds items that everyone can change, that run as another user or that have an unexpected owner. **Live Changes** shows files as they change.
 - **Clean Up** moves items to the Trash, deletes them, removes empty folders and runs your own commands from **Settings → Cleanups**. System folders are protected.
+- Deleting runs in the background, one item at a time, with its progress at the bottom of the window. You can stop it, delete more items and keep using the app.
+- **Add to Deletion Queue** is optional and collects items without deleting them. Review them under **Deletion Queue**, which is in the sidebar while it has items, choose the Trash or immediate deletion, then click **Start Deletion**.
+- **Scan MTP Device** in the File menu scans Android phones, cameras and other MTP devices over USB. These scans are read-only.
+- The app is in the same 25 languages as WinDirStat. **Settings → General** changes the language right away.
 
-Sizes are the space used on disk. Hard links count once. Clones and snapshots share storage, so deleting a file can free less than its size. Files that are only in iCloud or another cloud service count as zero and are never downloaded. **Unknown** is the used space that a scan can’t attribute to files.
+Sizes are the space used on disk. Hard links count once. So do parts that APFS clones share: the first file gets them, and an icon marks the files that share storage. Deleting only one of those files frees less than its file size. Snapshots can also keep the storage of deleted files in use. Files that are only in iCloud or another cloud service count as zero and are never downloaded. **Unknown** is the used space that a scan can’t attribute to files.
 
 Reports use WinDirStat’s CSV and JSON columns. You can open reports from Windows, too.
 
-These Windows features are not included: S3, Azure, WebDAV and MTP scans, recovery of deleted files, NTFS tools and translations.
+These Windows features are not included: recovery of deleted files and NTFS tools.
 
 ## Command line
 

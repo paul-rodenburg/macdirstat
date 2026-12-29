@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 enum Pane: String, CaseIterable, Identifiable {
     case files = "All Files", largest = "Largest Files", duplicates = "Duplicates", search = "Search Results"
-    case permissions = "Permissions", changes = "Live Changes", age = "Storage Age"
+    case permissions = "Permissions", changes = "Live Changes", unused = "Unused Files", compare = "Compare Scans"
     var id: Self { self }
     var icon: String {
         switch self {
@@ -14,7 +14,8 @@ enum Pane: String, CaseIterable, Identifiable {
         case .search: "magnifyingglass"
         case .permissions: "lock.shield"
         case .changes: "waveform.path.ecg"
-        case .age: "clock.arrow.circlepath"
+        case .unused: "clock.arrow.circlepath"
+        case .compare: "arrow.left.arrow.right"
         }
     }
 }
@@ -23,8 +24,7 @@ enum Preferences {
     static let defaults: [String: Any] = [
         "confirmTrash": true, "showUnknown": true, "showFree": false, "logicalSize": false, "duplicateMinimum": 1000,
         "treemapStyle": TreemapStyle.rows.rawValue, "graphStyle": GraphStyle.treemap.rawValue, "graphPreset": GraphPreset.calm.rawValue,
-        "graphLabels": true, "graphFrames": false, "ageHot": 30, "ageCool": 90, "ageCold": 365,
-        "costHot": 0.03, "costCool": 0.02, "costCold": 0.01, "costArchive": 0.005
+        "graphLabels": true, "graphFrames": false, "keepHistory": true, "unusedMinimum": 100, "unusedMonths": 12
     ]
     static var logical: Bool { UserDefaults.standard.bool(forKey: "logicalSize") }
     static var free: Bool { UserDefaults.standard.bool(forKey: "showFree") }
@@ -32,32 +32,21 @@ enum Preferences {
 }
 
 enum Format {
-    private static let sizes: ByteCountFormatter = {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowsNonnumericFormatting = false
-        return formatter
-    }()
-    private static let dates: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter
-    }()
-    @MainActor static func size(_ bytes: Int64) -> String { sizes.string(fromByteCount: bytes) }
-    @MainActor static func date(_ seconds: Int64) -> String { seconds == 0 ? "" : dates.string(from: Date(timeIntervalSince1970: TimeInterval(seconds))) }
-    static func count(_ value: Int, _ name: String) -> String { "\(value.formatted()) \(name)\(value == 1 ? "" : "s")" }
+    static func size(_ bytes: Int64) -> String { bytes.formatted(Localization.shared.state.sizes) }
+    static func date(_ seconds: Int64) -> String { seconds == 0 ? "" : Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(Localization.shared.state.dates) }
+    static func count(_ value: Int, _ name: String) -> String { Localization.count(value, name) }
 }
 
 @MainActor @Observable
 final class Session {
     enum Phase { case start, scanning, ready }
-    enum Sheet: Identifiable { case search, dates; var id: Self { self } }
+    enum Sheet: Identifiable { case search, dates, device, cloud; var id: Self { self } }
 
     struct Activity {
         let title: String
         var progress: TaskProgress?
         var fraction: Double?
+        var detail: String?
     }
 
     private(set) var phase = Phase.start
@@ -70,9 +59,19 @@ final class Session {
     private(set) var targets: [String] = []
     // Views reload when this changes, because nodes are not observable.
     private(set) var revision = 0
-    private(set) var activity: Activity?
+    private(set) var activity: Activity? {
+        // Deletions that finished during other work can now leave the scan.
+        didSet { if activity == nil, !gone.isEmpty || !stale.isEmpty { DispatchQueue.main.async { self.settle() } } }
+    }
 
-    var pane = Pane.files
+    // Views that don’t belong to a scan.
+    enum Tool: String { case queue, leftovers }
+    var pane = Pane.files { didSet { tool = nil } }
+    var tool: Tool?
+    // The connection that the sheet opens with.
+    var connection: CloudTarget?
+    // The highlighted row of the sidebar. Clicks set it at once. Other changes of view do so a moment later, because a row that is selected while the window changes can stay bold.
+    var highlighted = "start"
     var selection: [Node] = []
     var zoom: Node?
     var hover: Node?
@@ -85,21 +84,47 @@ final class Session {
     private(set) var duplicates: [DuplicateGroup]?
     private(set) var results: [Node]?
     private(set) var findings: [Node]?
+    private(set) var unused: [Node]?
+    // When the files in that list were last used.
+    private(set) var used: [ObjectIdentifier: Int64] = [:]
+    struct ComparisonResult {
+        let before: Date
+        let after: Date
+        // One of the scans leaves out small items.
+        let partial: Bool
+        let items: [Difference]
+        var change: Int64 { items.reduce(0) { $0 + $1.change } }
+        // The totals already stand above the list, so one scanned folder shows its contents right away.
+        var rows: [Difference] { items.count == 1 ? items[0].children ?? items : items }
+    }
+    private(set) var comparison: ComparisonResult?
+    private(set) var earlierScans: [History.Entry] = []
     let watcher = Watcher()
 
     @ObservationIgnored private var scanner: Scanner?
     @ObservationIgnored weak var window: NSWindow?
+    // Deletions that this scan still has to take in.
+    @ObservationIgnored private var gone: [String] = []
+    @ObservationIgnored private var stale: Set<String> = []
+    @ObservationIgnored private var searchWhenDone = false
+    // Scans the same server again.
+    @ObservationIgnored private var repeatRemote: (() -> Void)?
+    // Files in a cloud folder often use no space on this Mac, so their full size says more.
+    private(set) var isCloudFolder = false
+    var logical: Bool { isCloudFolder || Preferences.logical }
 
     var idle: Bool { activity == nil && phase == .ready }
     var graphRoot: Node? { zoom ?? tree?.root }
     var isBlank: Bool { phase == .start }
-    var canChange: Bool { idle && tree?.imported == false }
+    var canChange: Bool { idle && tree?.isLocal == true }
+    var canRescan: Bool { canChange || idle && repeatRemote != nil }
+    // Opening items is also possible while the scan is running.
+    var canOpen: Bool { (idle || phase == .scanning) && tree?.isLocal == true }
 
     var title: String {
         switch phase {
-        case .start: "New Scan"
-        case .scanning: "Scanning"
-        case .ready: tree?.root.kind == .computer ? Format.count(tree!.roots.count, "location") : tree.map { $0.root.kind == .volume ? $0.root.displayName : ($0.root.name as NSString).lastPathComponent } ?? ""
+        case .start: String(localized: "New Scan")
+        case .scanning, .ready: tree?.root.kind == .computer ? Format.count(tree!.roots.count, "location") : tree.map { $0.root.kind == .volume ? $0.root.displayName : ($0.root.name as NSString).lastPathComponent } ?? ""
         }
     }
 
@@ -110,26 +135,102 @@ final class Session {
         close()
         let scanner = Scanner(paths, options: .current())
         self.scanner = scanner
+        searchWhenDone = false
         targets = paths
         started = Date()
         paused = false
         progress = ScanProgress()
+        isCloudFolder = paths.allSatisfy { path in ["/Library/Mobile Documents/", "/Library/CloudStorage/"].contains { path.hasPrefix(NSHomeDirectory() + $0) } }
         let spaces = paths.map(Volumes.space)
         expected = spaces.contains { $0 == nil } ? nil : spaces.reduce(0) { $0 + $1!.total - $1!.free }
         phase = .scanning
         Recents.add(paths)
-        let (logical, free, unknown) = (Preferences.logical, Preferences.free, Preferences.unknown)
+        let logical = logical
         Task {
-            while self.scanner === scanner, phase == .scanning {
+            let live = await Task.detached(priority: .userInitiated) { UncheckedBox(scanner.start(logical: logical)) }.value
+            guard self.scanner === scanner, let tree = live.value else { return release(live.value) }
+            self.tree = tree
+            follow(scanner, tree)
+            let spaces = await Task.detached(priority: .userInitiated) { scanner.wait() }.value
+            guard self.scanner === scanner else { return }
+            withLargeStack { scanner.finish(tree, spaces, logical: self.logical, free: Preferences.free, unknown: Preferences.unknown) }
+            duration = Date().timeIntervalSince(started)
+            show(tree)
+            keep(tree, paths)
+            if searchWhenDone { search(query) }
+        }
+    }
+
+    // Adds what was found to the tree, so the list and the graph fill up during the scan.
+    private func follow(_ scanner: Scanner, _ tree: FileTree) {
+        Task {
+            var next = Date()
+            while self.scanner === scanner {
                 progress = scanner.progress
-                try? await Task.sleep(for: .milliseconds(120))
+                if Date() >= next, !paused || tree.root.files != progress.files {
+                    let begin = Date()
+                    scanner.advance(tree, logical: logical)
+                    revision += 1
+                    // Views update before this continues. When that takes long, update less often.
+                    try? await Task.sleep(for: .milliseconds(20))
+                    next = begin.addingTimeInterval(min(2, max(0.5, Date().timeIntervalSince(begin) * 3)))
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    // How much of a folder is scanned, or nil if it is complete.
+    func progress(_ node: Node) -> Double? {
+        guard phase == .scanning, let value = tree?.progress(node) else { return nil }
+        // The used space of a disk is known, which is more precise than counting folders.
+        if node === tree?.root, let expected, expected > 0 { return min(0.99, Double(node.physical) / Double(expected)) }
+        return min(0.99, value)
+    }
+
+    // Saves the large items of this scan, to compare a later scan with it.
+    private func keep(_ tree: FileTree, _ paths: [String]) {
+        earlierScans = History.entries(paths)
+        guard History.isOn, !tree.incomplete else { return }
+        var rows = ""
+        withLargeStack { rows = History.rows(tree) }
+        let size = tree.used(false), items = tree.roots.reduce(0) { $0 + $1.items }, date = tree.scanned, text = rows
+        Task.detached(priority: .utility) { try? History.save(text, paths: paths, date: date, size: size, items: items) }
+    }
+
+    func scan(_ device: MTPDevice) {
+        scanRemote(device.name) { options, progress in try device.scan(options: options, progress: progress) }
+    }
+
+    func scan(_ target: CloudTarget, _ credentials: CloudCredentials) {
+        scanRemote(target.name) { options, progress in try await CloudScanner(target, credentials, options: options, progress: progress).scan() }
+    }
+
+    private func scanRemote(_ name: String, _ work: @escaping @Sendable (ScanOptions, TaskProgress) async throws -> FileTree) {
+        guard phase != .scanning, activity == nil else { return }
+        close()
+        let progress = TaskProgress(), options = ScanOptions.current()
+        let again = { [weak self] in self?.scanRemote(name, work) }
+        activity = Activity(title: String(localized: "Scanning") + " " + name, progress: progress)
+        Task {
+            while activity?.progress === progress {
+                if progress.files > 0 { activity?.detail = Format.count(progress.files, "file") }
+                try? await Task.sleep(for: .milliseconds(200))
             }
         }
         Task {
-            let result = await Task.detached(priority: .userInitiated) { UncheckedBox(scanner.run(logical: logical, free: free, unknown: unknown)) }.value
-            guard self.scanner === scanner else { return release(result.value) }
-            duration = Date().timeIntervalSince(started)
-            show(result.value)
+            let result = await Task.detached(priority: .userInitiated) { () -> UncheckedBox<Result<FileTree, Error>> in
+                do { return UncheckedBox(.success(try await work(options, progress))) } catch { return UncheckedBox(.failure(error)) }
+            }.value
+            guard activity?.progress === progress else { return }
+            activity = nil
+            guard !progress.isCancelled else { return }
+            switch result.value! {
+            case .success(let tree):
+                repeatRemote = { again() }
+                show(tree)
+            case .failure(let failure): error = failure.localizedDescription
+            }
         }
     }
 
@@ -150,8 +251,13 @@ final class Session {
         activity?.progress?.cancel()
         scanner = nil
         watcher.stop()
+        watcher.clear()
+        targets = []
+        (gone, stale) = ([], [])
+        previewURL = nil
         selection = []
         (zoom, hover, duplicates, results, findings) = (nil, nil, nil, nil, nil)
+        (unused, used, comparison, earlierScans, repeatRemote, isCloudFolder) = (nil, [:], nil, [], nil, false)
         largest = []
         searchText = ""
         pane = .files
@@ -173,6 +279,23 @@ final class Session {
         tree = result
         phase = .ready
         updated()
+        settle()
+    }
+
+    func deleted(_ paths: [String], changed: Set<String>) {
+        guard phase == .scanning || tree?.isLocal == true else { return }
+        gone += paths
+        stale.formUnion(changed)
+        settle()
+    }
+
+    private func settle() {
+        guard canChange, let tree, !gone.isEmpty || !stale.isEmpty else { return }
+        let nodes = gone.compactMap(tree.find).filter { !Cleanup.exists($0.path) }
+        let changed = stale.filter { tree.find($0) != nil }
+        (gone, stale) = ([], [])
+        guard !nodes.isEmpty || !changed.isEmpty else { return }
+        update(Array(changed), title: String(localized: "Refreshing"), removing: nodes)
     }
 
     private func updated() {
@@ -184,6 +307,7 @@ final class Session {
         largest = tree.largest(1000)
         results = results?.filter(\.isAlive)
         findings = findings?.filter(\.isAlive)
+        unused = unused?.filter(\.isAlive)
         if let groups = duplicates {
             for group in groups { group.files.removeAll { !$0.isAlive || $0.flags.contains(.sharedLink) } }
             duplicates = groups.filter { $0.files.count > 1 }
@@ -193,20 +317,22 @@ final class Session {
 
     func recompute() {
         guard let tree, idle else { return }
-        if !tree.imported { for node in tree.roots where tree.spaces[ObjectIdentifier(node)] != nil { tree.spaces[ObjectIdentifier(node)] = Volumes.space(node.name) } }
-        tree.recompute(logical: Preferences.logical, free: Preferences.free, unknown: Preferences.unknown)
+        if tree.isLocal { for node in tree.roots where tree.spaces[ObjectIdentifier(node)] != nil { tree.spaces[ObjectIdentifier(node)] = Volumes.space(node.name) } }
+        tree.recompute(logical: logical, free: Preferences.free, unknown: Preferences.unknown)
         updated()
     }
 
     func rescan() {
-        guard idle else { return }
+        if idle, let repeatRemote { return repeatRemote() }
+        guard canChange else { return }
         let paths = tree?.roots.map(\.name) ?? targets
         scan(paths)
     }
 
     func refresh(_ nodes: [Node]) {
+        guard canChange else { return }
         let folders = nodes.compactMap { $0.isLeaf ? $0.parent : $0 }
-        update(folders.map(\.path), title: "Refreshing", removing: [])
+        update(folders.map(\.path), title: String(localized: "Refreshing"), removing: [])
     }
 
     // Drops removed items and scans changed folders again.
@@ -242,7 +368,7 @@ final class Session {
 
     func select(_ node: Node) {
         selection = [node]
-        if pane == .changes || pane == .age { pane = .files }
+        if pane == .changes { pane = .files }
     }
 
     // One level down in the direction of the item.
@@ -293,22 +419,71 @@ final class Session {
     }
 
     func findDuplicates() {
+        guard canChange else { return }
+        let algorithm = DuplicateHash.current
         let minimum = Int64(UserDefaults.standard.integer(forKey: "duplicateMinimum")) * 1000
         pane = .duplicates
-        analyze("Comparing files", { Duplicates.find(in: $0, minimum: minimum, progress: $1) }) { self.duplicates = $0; self.revision += 1 }
+        analyze(String(localized: "Comparing files"), { Duplicates.find(in: $0, minimum: minimum, algorithm: algorithm, progress: $1) }) { self.duplicates = $0; self.revision += 1 }
     }
 
     func search(_ query: SearchQuery) {
         self.query = query
         searchText = query.text
+        if phase == .scanning { return searchWhenDone = true }
         pane = .search
-        let logical = Preferences.logical
-        analyze("Searching", { try query.run(in: $0, logical: logical, progress: $1) }) { self.results = $0; self.revision += 1 }
+        let logical = logical
+        analyze(String(localized: "Searching"), { try query.run(in: $0, logical: logical, progress: $1) }) { self.results = $0; self.revision += 1 }
     }
 
     func findPermissions() {
+        guard tree?.isRemote != true else { return }
         pane = .permissions
-        analyze("Checking permissions", { Permissions.find(in: $0, progress: $1) }) { self.findings = $0; self.revision += 1 }
+        analyze(String(localized: "Checking permissions"), { Permissions.find(in: $0, progress: $1) }) { self.findings = $0; self.revision += 1 }
+    }
+
+    func findUnused() {
+        guard canChange else { return }
+        let minimum = Int64(UserDefaults.standard.integer(forKey: "unusedMinimum")) * 1_000_000
+        let before = Calendar.current.date(byAdding: .month, value: -UserDefaults.standard.integer(forKey: "unusedMonths"), to: Date())!
+        pane = .unused
+        analyze(String(localized: "Looking for unused files"), { Unused.find(in: $0, minimum: minimum, before: before, progress: $1) }) { items in
+            self.used = Dictionary(items.map { (ObjectIdentifier($0.node), $0.used) }, uniquingKeysWith: { first, _ in first })
+            self.unused = items.map(\.node)
+            self.revision += 1
+        }
+    }
+
+    // MARK: Comparison
+
+    func compare(_ entry: History.Entry) { compare { try History.load(entry) } }
+
+    func compareReport() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText, .json]
+        panel.message = String(localized: "Choose a scan report saved by MacDirStat or WinDirStat.")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        compare { try Reports.load(url, logical: false, free: false, unknown: false) }
+    }
+
+    private func compare(_ load: @escaping () throws -> FileTree) {
+        guard let tree, idle else { return }
+        let logical = logical, current = UncheckedBox(tree)
+        pane = .compare
+        analyze(String(localized: "Comparing scans"), { _, progress -> ComparisonResult in
+            let other = try load(), tree = current.value!
+            var result: Result<ComparisonResult, Error>!
+            withLargeStack {
+                result = Result {
+                    // Reports can be opened in any order, so the dates decide which scan is older.
+                    let (old, new) = other.scanned <= tree.scanned ? (other, tree) : (tree, other)
+                    guard !Set(old.roots.map(\.name)).isDisjoint(with: new.roots.map(\.name)) else {
+                        throw AppError(String(localized: "These scans are of different locations."))
+                    }
+                    return ComparisonResult(before: old.scanned, after: new.scanned, partial: other.minimum > 0, items: Comparison.run(old, new, logical: logical, progress: progress))
+                }
+            }
+            return try result.get()
+        }) { self.comparison = $0 }
     }
 
     // MARK: Reports
@@ -316,8 +491,8 @@ final class Session {
     func openReport(_ url: URL) {
         guard phase != .scanning, activity == nil else { return }
         close()
-        activity = Activity(title: "Opening report")
-        let (logical, free, unknown) = (Preferences.logical, Preferences.free, Preferences.unknown)
+        activity = Activity(title: String(localized: "Opening report"))
+        let (logical, free, unknown) = (logical, Preferences.free, Preferences.unknown)
         Task {
             let result = await Task.detached { UncheckedBox(Result { try Reports.load(url, logical: logical, free: free, unknown: unknown) }) }.value
             activity = nil
@@ -331,7 +506,7 @@ final class Session {
     func chooseReport() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.commaSeparatedText, .json]
-        panel.message = "Choose a scan report saved by MacDirStat or WinDirStat."
+        panel.message = String(localized: "Choose a scan report saved by MacDirStat or WinDirStat.")
         if panel.runModal() == .OK, let url = panel.url { openReport(url) }
     }
 
@@ -350,7 +525,7 @@ final class Session {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let groups = duplicates ?? [], nodes = findings ?? []
         let box = UncheckedBox(tree)
-        analyze("Saving report", { _, _ in
+        analyze(String(localized: "Saving report"), { _, _ in
             switch report {
             case .scan: try Reports.save(box.value, to: url)
             case .duplicates: try Reports.save(groups, to: url)
@@ -362,15 +537,17 @@ final class Session {
     // MARK: Cleanup
 
     var real: [Node] { selection.filter { $0.kind == .file || $0.kind == .folder || $0.kind == .volume } }
-    var removable: [Node] { canChange ? Cleanup.outermost(real).filter { !Cleanup.isProtected($0) } : [] }
+    var removable: [Node] { canChange ? Cleanup.outermost(real).filter { !Cleanup.isProtected($0) && !DeletionQueue.shared.isDeleting($0.path) } : [] }
+    // Items that can be moved or changed now, without disturbing a deletion inside them.
+    var editable: [Node] { removable.filter { !DeletionQueue.shared.containsDeletion($0.path) } }
 
-    private func confirm(_ title: String, _ text: String, _ button: String, critical: Bool = false) -> Bool {
+    static func confirm(_ title: String, _ text: String, _ button: String, critical: Bool = false) -> Bool {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
         alert.alertStyle = critical ? .critical : .warning
         let action = alert.addButton(withTitle: button)
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: String(localized: "Cancel"))
         if critical {
             action.hasDestructiveAction = true
             action.keyEquivalent = ""
@@ -380,7 +557,7 @@ final class Session {
 
     private func summary(_ nodes: [Node]) -> String {
         let size = Format.size(nodes.reduce(0) { $0 + $1.physical })
-        return nodes.count == 1 ? "“\(nodes[0].displayName)” uses \(size)." : "\(nodes.count) items use \(size)."
+        return nodes.count == 1 ? String(localized: "“\(nodes[0].displayName)” uses \(size).") : String(localized: "\(nodes.count) items use \(size).")
     }
 
     // Runs a file operation for each item and then updates the affected folders.
@@ -397,68 +574,81 @@ final class Session {
             activity = nil
             let gone = zip(nodes, paths).filter { !Cleanup.exists($1) }.map(\.0)
             let changed = refreshParents ? zip(nodes, paths).map { $0.isLeaf ? ($1 as NSString).deletingLastPathComponent : $1 } : []
-            update(changed + extra, title: "Refreshing", removing: gone)
+            update(changed + extra, title: String(localized: "Refreshing"), removing: gone)
             if !failures.isEmpty {
-                error = failures.prefix(5).joined(separator: "\n") + (failures.count > 5 ? "\nand \(failures.count - 5) more" : "")
+                error = failures.prefix(5).joined(separator: "\n") + (failures.count > 5 ? String(localized: "\nand \(failures.count - 5) more") : "")
             }
         }
+    }
+
+    private func requests(_ nodes: [Node]) -> [DeletionQueue.Request] {
+        nodes.map { .init(path: $0.path, folder: !$0.isLeaf, size: $0.physical, count: $0.items + 1) }
     }
 
     func trash() {
         let nodes = removable
         guard !nodes.isEmpty else { return }
         if UserDefaults.standard.bool(forKey: "confirmTrash") {
-            guard confirm("Move to Trash?", summary(nodes) + " The space becomes available when you empty the Trash.", "Move to Trash") else { return }
+            guard Self.confirm(String(localized: "Move to Trash?"), summary(nodes) + String(localized: " The space becomes available when you empty the Trash."), String(localized: "Move to Trash")) else { return }
         }
-        perform("Moving to Trash", nodes, refresh: [NSHomeDirectory() + "/.Trash"]) {
-            try FileManager.default.trashItem(at: URL(fileURLWithPath: $0), resultingItemURL: nil)
-        }
+        DeletionQueue.shared.add(requests(nodes), .trash)
     }
 
     func delete() {
         let nodes = removable
-        guard !nodes.isEmpty, confirm("Delete Immediately?", summary(nodes) + " You can’t undo this.", "Delete", critical: true) else { return }
-        perform("Deleting", nodes) { try FileManager.default.removeItem(atPath: $0) }
+        guard !nodes.isEmpty, Self.confirm(String(localized: "Delete Immediately?"), summary(nodes) + String(localized: " You can’t undo this."), String(localized: "Delete"), critical: true) else { return }
+        DeletionQueue.shared.add(requests(nodes), .delete)
     }
+
+    // Nothing is deleted until the person starts the queue.
+    func addToQueue() { DeletionQueue.shared.add(requests(removable), .delete, review: true) }
 
     func emptyFolder() {
         let nodes = removable.filter { !$0.isLeaf }
-        guard !nodes.isEmpty, confirm("Move the contents to the Trash?", summary(nodes) + " The folders stay in place.", "Move to Trash") else { return }
-        perform("Emptying folders", nodes, refresh: [NSHomeDirectory() + "/.Trash"], refreshParents: true) { path in
-            for item in try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path), includingPropertiesForKeys: nil) {
-                try FileManager.default.trashItem(at: item, resultingItemURL: nil)
-            }
+        guard !nodes.isEmpty, Self.confirm(String(localized: "Move the contents to the Trash?"), summary(nodes) + String(localized: " The folders stay in place."), String(localized: "Move to Trash")) else { return }
+        var list = [DeletionQueue.Request]()
+        for folder in nodes {
+            let path = folder.path
+            let known = Dictionary(folder.children.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            do {
+                // The folder can also hold items that the scan left out.
+                for name in try FileManager.default.contentsOfDirectory(atPath: path) {
+                    let node = known[name]
+                    list.append(.init(path: path + "/" + name, folder: node.map { !$0.isLeaf } ?? false, size: node?.physical ?? 0, count: (node?.items ?? 0) + 1))
+                }
+            } catch { self.error = error.localizedDescription }
         }
+        DeletionQueue.shared.add(list, .trash)
     }
 
     func removeEmptyFolders() {
-        let nodes = Cleanup.outermost(real).filter { !$0.isLeaf }
-        guard canChange, !nodes.isEmpty, confirm("Remove empty folders?", "MacDirStat removes the empty folders inside the selection. Apps and other packages are skipped.", "Remove") else { return }
-        perform("Removing empty folders", nodes, refreshParents: true) { _ = try Cleanup.removeEmptyFolders(in: $0) }
+        let nodes = Cleanup.outermost(real).filter { !$0.isLeaf && !DeletionQueue.shared.isDeleting($0.path) && !DeletionQueue.shared.containsDeletion($0.path) }
+        guard canChange, !nodes.isEmpty, Self.confirm(String(localized: "Remove empty folders?"), String(localized: "MacDirStat removes the empty folders inside the selection. Apps and other packages are skipped."), String(localized: "Remove")) else { return }
+        perform(String(localized: "Removing empty folders"), nodes, refreshParents: true) { _ = try Cleanup.removeEmptyFolders(in: $0) }
     }
 
     func move() {
-        let nodes = removable
+        let nodes = editable
         guard !nodes.isEmpty else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.prompt = "Move Here"
+        panel.prompt = String(localized: "Move Here")
         guard panel.runModal() == .OK, let folder = panel.url else { return }
-        perform("Moving", nodes, refresh: [folder.path]) { path in
+        perform(String(localized: "Moving"), nodes, refresh: [folder.path]) { path in
             try FileManager.default.moveItem(at: URL(fileURLWithPath: path), to: folder.appendingPathComponent((path as NSString).lastPathComponent))
         }
     }
 
     func removeQuarantine() {
-        let nodes = removable
-        guard !nodes.isEmpty, confirm("Remove the download warning?", "macOS no longer checks these items when you open them for the first time. Only do this for files that you trust.", "Remove") else { return }
-        perform("Removing quarantine", nodes) { _ = Cleanup.removeQuarantine($0) }
+        let nodes = editable
+        guard !nodes.isEmpty, Self.confirm(String(localized: "Remove the download warning?"), String(localized: "macOS no longer checks these items when you open them for the first time. Only do this for files that you trust."), String(localized: "Remove")) else { return }
+        perform(String(localized: "Removing quarantine"), nodes) { _ = Cleanup.removeQuarantine($0) }
     }
 
     func setDates(modified: Date, created: Date?) {
-        perform("Changing dates", removable, refreshParents: true) {
+        perform(String(localized: "Changing dates"), editable, refreshParents: true) {
             var values: [FileAttributeKey: Any] = [.modificationDate: modified]
             if let created { values[.creationDate] = created }
             try FileManager.default.setAttributes(values, ofItemAtPath: $0)
@@ -480,9 +670,9 @@ final class Session {
                 sources[file.path] = keeper.path
             }
         }
-        guard !nodes.isEmpty else { return error = "These files already share their storage." }
-        guard confirm("Share storage between duplicates?", "\(Format.count(nodes.count, "file")) will become APFS clones of an identical file. Every file stays in place and can be changed separately. Contents are compared again first.", "Share Storage") else { return }
-        perform("Sharing storage", nodes) { try Cleanup.replaceWithClone(of: sources[$0]!, at: $0) }
+        guard !nodes.isEmpty else { return error = String(localized: "These files already share their storage.") }
+        guard Self.confirm(String(localized: "Share storage between duplicates?"), String(localized: "\(Format.count(nodes.count, "file")) will become APFS clones of an identical file. Every file stays in place and can be changed separately. Contents are compared again first."), String(localized: "Share Storage")) else { return }
+        perform(String(localized: "Sharing storage"), nodes, refreshParents: true) { try Cleanup.replaceWithClone(of: sources[$0]!, at: $0) }
         self.duplicates = nil
     }
 
@@ -491,27 +681,24 @@ final class Session {
     }
 
     func emptyTrash() {
-        guard activity == nil, confirm("Empty the Trash?", "Finder permanently deletes everything in the Trash. You can’t undo this.", "Empty Trash", critical: true) else { return }
-        do {
-            try Cleanup.emptyTrash()
-            if canChange { update([NSHomeDirectory() + "/.Trash"], title: "Refreshing", removing: []) }
-        } catch { self.error = error.localizedDescription }
+        guard Self.confirm(String(localized: "Empty the Trash?"), String(localized: "Finder permanently deletes everything in the Trash. You can’t undo this."), String(localized: "Empty Trash"), critical: true) else { return }
+        DeletionQueue.shared.emptyTrash()
     }
 
     func run(_ item: CustomCleanup) {
-        let nodes = removable.filter(item.accepts)
+        let nodes = editable.filter(item.accepts)
         guard !nodes.isEmpty else { return }
         if item.confirm {
-            guard confirm("Run “\(item.title)”?", "This runs a command on \(Format.count(nodes.count, "item")):\n\n\(item.command)", "Run") else { return }
+            guard Self.confirm(String(localized: "Run “\(item.title)”?"), String(localized: "This runs a command on \(Format.count(nodes.count, "item")):") + "\n\n" + item.command, String(localized: "Run")) else { return }
         }
         perform(item.title, nodes, refreshParents: item.refresh) { try item.run($0) }
     }
 
     // MARK: Opening
 
-    func open() { for node in real.prefix(20) { NSWorkspace.shared.open(node.url) } }
-    func reveal() { NSWorkspace.shared.activateFileViewerSelecting(real.prefix(200).map(\.url)) }
-    func preview() { previewURL = previewURL == nil ? real.first?.url : nil }
+    func open() { guard canOpen else { return }; for node in real.prefix(20) { NSWorkspace.shared.open(node.url) } }
+    func reveal() { guard canOpen else { return }; NSWorkspace.shared.activateFileViewerSelecting(real.prefix(200).map(\.url)) }
+    func preview() { guard canOpen else { return }; previewURL = previewURL == nil ? real.first?.url : nil }
 
     func copyPaths() {
         NSPasteboard.general.clearContents()
@@ -519,7 +706,7 @@ final class Session {
     }
 
     func openTerminal() {
-        guard let node = real.first, let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
+        guard canOpen, let node = real.first, let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
         let folder = node.isLeaf ? node.url.deletingLastPathComponent() : node.url
         NSWorkspace.shared.open([folder], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
     }
@@ -610,8 +797,8 @@ final class Watcher {
             func has(_ value: Int) -> Bool { flag & FSEventStreamEventFlags(value) != 0 }
             var info = stat()
             let exists = lstat(path, &info) == 0
-            let kind = if !exists { "Removed" } else if has(kFSEventStreamEventFlagItemRenamed) { "Moved" }
-                else if has(kFSEventStreamEventFlagItemModified) { "Modified" } else if has(kFSEventStreamEventFlagItemCreated) { "Created" } else { "Attributes" }
+            let kind = if !exists { String(localized: "Removed") } else if has(kFSEventStreamEventFlagItemRenamed) { String(localized: "Moved") }
+                else if has(kFSEventStreamEventFlagItemModified) { String(localized: "Modified") } else if has(kFSEventStreamEventFlagItemCreated) { String(localized: "Created") } else { String(localized: "Attributes") }
             next += 1
             fresh.append(Change(id: next, date: Date(), path: path, kind: kind, size: exists && info.st_mode & S_IFMT == S_IFREG ? Int64(info.st_size) : nil))
         }

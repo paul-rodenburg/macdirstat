@@ -4,7 +4,7 @@ import Darwin
 // A command from Settings that runs on the selected items.
 struct CustomCleanup: Codable, Identifiable, Equatable {
     var id = UUID()
-    var title = "New Cleanup"
+    var title = String(localized: "New Cleanup")
     var command = ""
     var files = true
     var folders = true
@@ -28,7 +28,7 @@ struct CustomCleanup: Codable, Identifiable, Equatable {
         process.arguments = ["-c", command, title, path]
         var isFolder: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
-        guard exists else { throw AppError("“\(path)” no longer exists.") }
+        guard exists else { throw AppError(String(localized: "“\(path)” no longer exists.")) }
         process.currentDirectoryURL = URL(fileURLWithPath: isFolder.boolValue ? path : (path as NSString).deletingLastPathComponent)
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errors
@@ -36,7 +36,7 @@ struct CustomCleanup: Codable, Identifiable, Equatable {
         let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            throw AppError(message.isEmpty ? "The command ended with code \(process.terminationStatus)." : String(message.prefix(600)))
+            throw AppError(message.isEmpty ? String(localized: "The command ended with code \(process.terminationStatus).") : String(message.prefix(600)))
         }
     }
 }
@@ -99,19 +99,19 @@ enum Cleanup {
     static func replaceWithClone(of original: String, at copy: String) throws {
         func info(_ path: String) throws -> stat {
             var value = stat()
-            guard lstat(path, &value) == 0, value.st_mode & S_IFMT == S_IFREG else { throw AppError("“\(path)” is no longer available.") }
+            guard lstat(path, &value) == 0, value.st_mode & S_IFMT == S_IFREG else { throw AppError(String(localized: "“\(path)” is no longer available.")) }
             return value
         }
         let first = try info(original), second = try info(copy)
-        guard first.st_dev == second.st_dev else { throw AppError("Clones need both files on the same volume.") }
+        guard first.st_dev == second.st_dev else { throw AppError(String(localized: "Clones need both files on the same volume.")) }
         guard first.st_ino != second.st_ino else { return }
-        guard second.st_nlink == 1 else { throw AppError("“\(copy)” has hard links.") }
+        guard second.st_nlink == 1 else { throw AppError(String(localized: "“\(copy)” has hard links.")) }
         // The scan can be old, so compare the contents again.
         guard first.st_size == second.st_size, let left = Duplicates.hash(original), left == Duplicates.hash(copy) else {
-            throw AppError("“\(copy)” changed since the scan.")
+            throw AppError(String(localized: "“\(copy)” changed since the scan."))
         }
         let temporary = (copy as NSString).deletingLastPathComponent + "/.macdirstat-\(UUID().uuidString)"
-        guard clonefile(original, temporary, UInt32(CLONE_NOFOLLOW)) == 0 else { throw AppError("Could not clone “\(original)”. \(String(cString: strerror(errno)))") }
+        guard clonefile(original, temporary, UInt32(CLONE_NOFOLLOW)) == 0 else { throw AppError(String(localized: "Could not clone “\(original)”. \(String(cString: strerror(errno)))")) }
         var finished = false
         defer { if !finished { unlink(temporary) } }
         // The clone gets the dates, permissions and tags of the file that it replaces.
@@ -120,11 +120,11 @@ enum Cleanup {
         if length > 0, listxattr(temporary, &names, length, XATTR_NOFOLLOW) > 0 {
             for name in names.split(separator: 0) { removexattr(temporary, String(decoding: name.map { UInt8(bitPattern: $0) }, as: UTF8.self), XATTR_NOFOLLOW) }
         }
-        guard copyfile(copy, temporary, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else { throw AppError("Could not copy the file information of “\(copy)”.") }
+        guard copyfile(copy, temporary, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else { throw AppError(String(localized: "Could not copy the file information of “\(copy)”.")) }
         var latest = stat()
         guard lstat(copy, &latest) == 0, latest.st_ino == second.st_ino, latest.st_mtimespec.tv_sec == second.st_mtimespec.tv_sec,
-              latest.st_mtimespec.tv_nsec == second.st_mtimespec.tv_nsec, latest.st_size == second.st_size else { throw AppError("“\(copy)” changed during the replacement.") }
-        guard rename(temporary, copy) == 0 else { throw AppError("Could not replace “\(copy)”. \(String(cString: strerror(errno)))") }
+              latest.st_mtimespec.tv_nsec == second.st_mtimespec.tv_nsec, latest.st_size == second.st_size else { throw AppError(String(localized: "“\(copy)” changed during the replacement.")) }
+        guard rename(temporary, copy) == 0 else { throw AppError(String(localized: "Could not replace “\(copy)”. \(String(cString: strerror(errno)))")) }
         finished = true
     }
 
@@ -133,12 +133,6 @@ enum Cleanup {
         for case let name as String in FileManager.default.enumerator(atPath: path) ?? .init()
         where removexattr(path + "/" + name, "com.apple.quarantine", XATTR_NOFOLLOW) == 0 { count += 1 }
         return count
-    }
-
-    @MainActor static func emptyTrash() throws {
-        var error: NSDictionary?
-        NSAppleScript(source: "tell application \"Finder\" to empty trash")?.executeAndReturnError(&error)
-        if let error { throw AppError(error[NSAppleScript.errorMessage] as? String ?? "Finder could not empty the Trash.") }
     }
 }
 

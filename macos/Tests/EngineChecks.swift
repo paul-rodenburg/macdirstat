@@ -25,10 +25,21 @@ import AppKit
         let tree = scan(base)
         scanning(tree, base)
         layouts(tree)
+        splitSizing()
+        try deviceScan(work)
+        try hashes(work)
         analysis(tree, base)
         try reports(tree, work)
         changes(base)
         try cleanup(work)
+        try sharedStorage(work)
+        try deletion(work)
+        try history(work)
+        try unused(work)
+        try leftovers(work)
+        schedule()
+        try reclaim(work)
+        try cloud()
         if CommandLine.arguments.count > 2 { try pictures(CommandLine.arguments[2], CommandLine.arguments[3]) }
         guard failures == 0 else { print("\(failures) checks failed"); exit(1) }
         print("Engine checks passed")
@@ -95,8 +106,42 @@ import AppKit
         paused.setPaused(true)
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { paused.setPaused(false) }
         check(paused.run().root.files == 10, "paused scans continue")
+        live(base)
         let missing = scan(base + "/missing")
         check(missing.root.flags.contains(.unreadable), "missing folders")
+    }
+
+    // Reads a tree in steps, like the window does during a scan.
+    static func live(_ base: String) {
+        let scanner = Scanner([base])
+        scanner.setPaused(true)
+        let tree = scanner.start(logical: false)
+        check(tree.progress(tree.root) == 0 && tree.root.children.isEmpty, "a scan starts empty")
+        scanner.setPaused(false)
+        var last = 0.0, steps = 0
+        while let progress = tree.progress(tree.root) {
+            check(progress >= last && progress <= 1, "progress only goes up")
+            last = progress
+            steps += 1
+            scanner.advance(tree, logical: false)
+            tree.root.visit { node in
+                guard !node.isLeaf else { return }
+                check(node.physical == node.children.reduce(0) { $0 + $1.physical }, "running totals of \(node.name)")
+                check(Int(node.files) == node.children.reduce(0) { $0 + ($1.isLeaf ? 1 : Int($1.files)) }, "running file count")
+                check(Int(node.folders) == node.children.reduce(0) { $0 + ($1.isLeaf ? 0 : Int($1.folders) + 1) }, "running folder count")
+                check(node.children.map(\.physical) == node.children.map(\.physical).sorted(by: >), "running order")
+                check(tree.progress(node) != nil || node.children.allSatisfy { tree.progress($0) == nil }, "a finished folder has no unread folders")
+            }
+            check(tree.types.reduce(0) { $0 + $1.files } == Int(tree.root.files), "running file types")
+        }
+        check(!tree.isReading, "all folders are read")
+        scanner.finish(tree, scanner.wait(), logical: false, free: false, unknown: false)
+        let complete = scan(base)
+        check(tree.root.physical == complete.root.physical && tree.root.files == complete.root.files && tree.root.folders == complete.root.folders, "live and complete scans match")
+        let several = Scanner([base + "/photos", base + "/docs"]), both = several.start(logical: false), spaces = several.wait()
+        several.advance(both, logical: false)
+        check(!both.isReading && both.root.files == both.roots.reduce(0) { $0 + $1.files } && both.root.folders == both.roots.reduce(0) { $0 + $1.folders + 1 }, "live scan of several locations")
+        several.finish(both, spaces, logical: false, free: false, unknown: false)
     }
 
     static func layouts(_ tree: FileTree) {
@@ -134,6 +179,78 @@ import AppKit
         }
     }
 
+    static func splitSizing() {
+        let below = SplitSizing(vertical: true, length: 600)
+        let collapsed = below.fraction(at: 600)
+        check(collapsed == 1 && below.first(collapsed) + below.handle == 600, "graph collapses with handle visible")
+        check(below.first(below.fraction(at: 530)) == 530, "dragging up from the bottom reopens the graph")
+        check(below.first(0) == 130, "list stays usable")
+        let beside = SplitSizing(vertical: false, length: 900)
+        check(beside.first(1) == beside.available - 220, "side-by-side minimum is unchanged")
+    }
+
+    static func deviceScan(_ work: String) throws {
+        let device = MTPDevice(id: "test", name: "Phone")
+        let stores = [MTPStorage(id: 1, name: "Internal"), MTPStorage(id: 2, name: "Card")]
+        let items: [UInt32: MTPItem] = [
+            1: MTPItem(name: "DCIM", folder: true),
+            2: MTPItem(name: "Photo.JPG", folder: false, size: 600, modified: 1700000000),
+            3: MTPItem(name: "film.mp4", folder: false, size: 5_000_000_000),
+            4: MTPItem(name: "skip.tmp", folder: false, size: 60),
+            5: MTPItem(name: ".hidden", folder: false, size: 40),
+            6: MTPItem(name: "tiny", folder: false, size: 5)
+        ]
+        let tree = try device.build(stores, options: ScanOptions(skipHidden: true, minimumSize: 10, excluded: ["*.tmp"]),
+                                    progress: TaskProgress()) { storage, folder in
+            if storage == 2 { return [3] }
+            return folder == UInt32.max ? [1, 4, 5, 6] : [2]
+        } metadata: { items[$0] }
+        let path = "mtp://Phone/Internal/DCIM/Photo.JPG"
+        check(!tree.isLocal && tree.isRemote && !tree.incomplete, "MTP scans stay read-only")
+        check(tree.root.files == 2 && tree.used(true) == 5_000_000_600, "multiple stores, filters and 64-bit MTP sizes")
+        check(tree.find(path)?.modified == 1700000000 && tree.types.count == 2, "MTP hierarchy and file types")
+        for type in ["csv", "json"] {
+            let url = URL(fileURLWithPath: work + "/device." + type)
+            try Reports.save(tree, to: url)
+            let copy = try Reports.load(url, logical: false, free: false, unknown: false)
+            check(copy.isRemote && !copy.isLocal && copy.find(path)?.logical == 600, "MTP report round trip")
+        }
+        let partial = try device.build(stores, options: ScanOptions(), progress: TaskProgress()) { storage, _ in
+            if storage == 2 { throw AppError("disconnected") }
+            return [1, 9]
+        } metadata: { items[$0] }
+        check(partial.incomplete && partial.unreadable == 1, "cycles, missing metadata and disconnected storage are flagged")
+        let cancelled = TaskProgress()
+        cancelled.cancel()
+        do {
+            _ = try device.build(stores, options: ScanOptions(), progress: cancelled, children: { _, _ in [] }, metadata: { _ in nil })
+            check(false, "device scan should cancel")
+        } catch is CancellationError {}
+    }
+
+    static func hashes(_ work: String) throws {
+        let base = work + "/hashes"
+        for name in ["a", "b", "c"] { try write(base + "/" + name, 240_000) }
+        let file = try FileHandle(forWritingTo: URL(fileURLWithPath: base + "/c"))
+        try file.seek(toOffset: 220_000)
+        try file.write(contentsOf: Data([0, 0]))
+        try file.close()
+        for name in ["d", "e"] { try write(base + "/" + name, 300) }
+        let tree = scan(base)
+        for (algorithm, bits) in [(DuplicateHash.sha256, 256), (.sha384, 384), (.sha512, 512)] {
+            let groups = Duplicates.find(in: tree.root, minimum: 1, algorithm: algorithm, progress: TaskProgress())
+            check(groups.count == 2 && groups.allSatisfy { $0.files.count == 2 }, "full comparison past the common prefix")
+            for group in groups {
+                let expected = shell("shasum -a \(bits) \"$1\" | cut -d ' ' -f1", group.files[0].path)
+                check(group.algorithm == algorithm && group.hash == expected, "correct digest for \(algorithm)")
+            }
+            let url = URL(fileURLWithPath: work + "/groups.csv")
+            try Reports.save(groups, to: url)
+            let report = try String(contentsOf: url, encoding: .utf8)
+            check(report.hasPrefix("\"\(algorithm.rawValue)\""), "report names the selected algorithm")
+        }
+    }
+
     static func analysis(_ tree: FileTree, _ base: String) {
         let groups = Duplicates.find(in: tree.root, minimum: 1, progress: TaskProgress())
         check(groups.count == 1 && Set(groups[0].files.map(\.name)) == ["a.jpg", "copy of a.jpg"], "duplicates compare contents")
@@ -151,8 +268,6 @@ import AppKit
         let findings = Permissions.find(in: tree.root, progress: TaskProgress())
         check(Set(findings.map(\.name)) == ["locked", "file.tar.gz"], "permission findings")
         check(Permissions.text(tree.find(base + "/docs/deep/er/still/file.tar.gz")!) == "-rw-rw-rw-", "permission text")
-        let ages = StorageAge(tree.root, days: [30, 90, 365], logical: false)
-        check(ages.tiers[0].files == 10 && ages.tiers[0].bytes == tree.root.physical, "storage age")
     }
 
     static func reports(_ tree: FileTree, _ work: String) throws {
@@ -256,6 +371,273 @@ import AppKit
         check(Cleanup.removeQuarantine(base) == 1, "quarantine")
     }
 
+    static func sharedStorage(_ work: String) throws {
+        let base = work + "/clones"
+        func random(_ size: Int) -> Data {
+            var data = Data(count: size)
+            data.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, size) }
+            return data
+        }
+        let size = 4 << 20, extra = 1 << 20
+        for folder in ["/a", "/b"] { try FileManager.default.createDirectory(atPath: base + folder, withIntermediateDirectories: true) }
+        try random(size).write(to: URL(fileURLWithPath: base + "/a/original"))
+        for name in ["/a/copy", "/b/copy", "/b/changed"] { check(clonefile(base + "/a/original", base + name, 0) == 0, "clone") }
+        // The last clone gets its own version of one quarter.
+        let file = try FileHandle(forWritingTo: URL(fileURLWithPath: base + "/b/changed"))
+        try file.seek(toOffset: UInt64(size - extra))
+        try file.write(contentsOf: random(extra))
+        try file.synchronize()
+        try file.close()
+        link(base + "/a/original", base + "/a/linked")
+        let tree = scan(base)
+        check(tree.root.physical == Int64(size + extra), "shared blocks count once: \(tree.root.physical)")
+        check(tree.root.logical == Int64(size * 5), "file sizes stay complete")
+        check(tree.root.children.reduce(0) { $0 + $1.physical } == tree.root.physical, "folders add up")
+        for _ in 0..<3 { tree.recompute(logical: false, free: false, unknown: false) }
+        check(tree.root.physical == Int64(size + extra), "totals are stable")
+        tree.remove([tree.find(base + "/a")!])
+        tree.recompute(logical: false, free: false, unknown: false)
+        check(tree.root.physical == Int64(size + extra), "the remaining clones take over the shared blocks: \(tree.root.physical)")
+        tree.remove([tree.find(base + "/b/copy")!])
+        tree.recompute(logical: false, free: false, unknown: false)
+        check(tree.root.physical == Int64(size), "a last clone counts fully")
+        let whole = scan(base)
+        _ = whole.replace(whole.find(base + "/b")!, with: scan(base + "/b"))
+        whole.recompute(logical: false, free: false, unknown: false)
+        check(whole.root.physical == Int64(size + extra), "a refreshed folder shares blocks with the rest")
+        let groups = Duplicates.find(in: whole.root, minimum: 1, progress: TaskProgress())
+        check(groups.count == 1 && groups[0].reclaimable == 0, "clones free no space")
+        try Data(contentsOf: URL(fileURLWithPath: base + "/b/copy")).write(to: URL(fileURLWithPath: base + "/b/real copy"))
+        let more = Duplicates.find(in: scan(base).root, minimum: 1, progress: TaskProgress())
+        check(more.count == 1 && more[0].reclaimable == Int64(size), "a real copy of a clone frees its size: \(more.map(\.reclaimable))")
+    }
+
+    // Only ever deletes files that it made inside the temporary folder.
+    static func deletion(_ work: String) throws {
+        let base = work + "/delete", outside = work + "/outside"
+        try write(outside + "/keep", 10)
+        for folder in 0..<20 { for file in 0..<50 { try write(base + "/big/\(folder)/\(file)", 5) } }
+        symlink(outside, base + "/big/link")
+        func job(_ path: String) -> DeletionJob {
+            precondition(path.hasPrefix(work + "/"))
+            return DeletionJob(path, .delete, DeletionJob.Identity(path))
+        }
+        let big = job(base + "/big")
+        check(big.run() == .done && !Cleanup.exists(base + "/big"), "a folder is deleted")
+        check(big.removed == 1022, "every item is counted: \(big.removed)")
+        check(Cleanup.exists(outside + "/keep"), "symbolic links are not followed")
+        try write(base + "/x/one", 5)
+        let cancelled = job(base + "/x")
+        cancelled.cancel()
+        check(cancelled.run() == .stopped && Cleanup.exists(base + "/x/one"), "a stopped deletion leaves the item")
+        for file in 0..<20_000 { FileManager.default.createFile(atPath: base + "/x/\(file)", contents: nil) }
+        let partial = job(base + "/x")
+        DispatchQueue.global().async { while partial.removed < 100 {}; partial.cancel() }
+        check(partial.run() == .stopped && Cleanup.exists(base + "/x") && partial.removed < 20_000, "a deletion stops halfway: \(partial.removed)")
+        let replaced = job(base + "/x")
+        rename(base + "/x", base + "/old")
+        try write(base + "/x/new", 5)
+        if case .failed = replaced.run() { check(Cleanup.exists(base + "/x/new"), "an item at the same path is kept") } else { check(false, "replaced items are refused") }
+        check(job(base + "/old").run() == .done, "the rest is deleted")
+        try write(base + "/locked/a", 5)
+        try write(base + "/locked/b", 5)
+        chflags(base + "/locked/a", UInt32(UF_IMMUTABLE))
+        if case .failed(let message) = job(base + "/locked").run() { check(message.contains("a”") && !Cleanup.exists(base + "/locked/b"), "locked files are reported: \(message)") } else { check(false, "locked files fail") }
+        chflags(base + "/locked/a", 0)
+        check(job(base + "/missing").run() == .done, "missing items count as deleted")
+    }
+
+    static func history(_ work: String) throws {
+        History.folder = URL(fileURLWithPath: work + "/history")
+        let base = work + "/compare"
+        try write(base + "/same/large", 3_000_000)
+        try write(base + "/grows/deep/log", 2_000_000)
+        try write(base + "/gone/old\nname\\n", 2_500_000)
+        try write(base + "/small/tiny", 5000)
+        let first = scan(base)
+        func save(_ tree: FileTree) throws { try History.save(History.rows(tree), paths: [base], date: Date(), size: tree.root.physical, items: tree.root.items) }
+        try save(first)
+        let report = work + "/before.csv"
+        try Reports.save(first, to: URL(fileURLWithPath: report))
+        try write(base + "/grows/deep/log", 9_000_000)
+        try write(base + "/new/file", 4_000_000)
+        try write(base + "/small/tiny", 50_000)
+        try FileManager.default.removeItem(atPath: base + "/gone")
+        let second = scan(base)
+        let entries = History.entries([base])
+        check(entries.count == 1 && entries[0].size == first.root.physical, "a scan is kept")
+        let old = try History.load(entries[0])
+        check(old.root.physical == first.root.physical && old.find(base + "/gone/old\nname\\n") != nil && old.find(base + "/small") == nil, "a kept scan has its large items")
+        func names(_ item: Difference) -> [String] { (item.children ?? []).map { "\($0.name) \($0.status)" } }
+        let short = Comparison.run(old, second, logical: true, progress: TaskProgress())
+        check(short.count == 1 && names(short[0]) == ["grows changed", "new added", "gone removed"], "large changes: \(short.map(names))")
+        check(short.first?.change == second.root.logical - first.root.logical, "the change of a folder is complete")
+        let full = Comparison.run(try Reports.load(URL(fileURLWithPath: report), logical: true, free: false, unknown: false), second, logical: true, progress: TaskProgress())
+        check(names(full[0]) == ["grows changed", "new added", "gone removed", "small changed"], "a report also shows small changes: \(names(full[0]))")
+        check(Comparison.run(second, second, logical: false, progress: TaskProgress()).isEmpty, "equal scans have no differences")
+        check(Comparison.growth(short, limit: 5_000_000).map(\.path) == [base + "/grows/deep"], "growth names the deepest folder")
+        check(Comparison.growth(short, limit: 50_000_000).isEmpty, "little growth is ignored")
+        let day = 86_400.0, now = Date()
+        let many = (0..<60).map { History.Entry(id: UUID(), date: now.addingTimeInterval(-Double($0) * day / 4), paths: ["/a"], size: 0, items: 0) }
+        let kept = History.keep(many)
+        check(kept.count <= History.limit && kept.count >= 15 && kept.contains(many[4]), "old scans are thinned out: \(kept.count)")
+        History.clear()
+        check(try History.entries().isEmpty && FileManager.default.contentsOfDirectory(atPath: work + "/history").isEmpty, "the history can be cleared")
+    }
+
+    static func unused(_ work: String) throws {
+        let home = work + "/home"
+        let paths = ["Movies/old.mov", "Movies/new.mov", "Movies/small.mov", "Library/Caches/old.db", "Apps/Old.app/Contents/binary"]
+        for path in paths { try write(home + "/" + path, path.contains("small") ? 5000 : 2_000_000) }
+        // Setting a date before the creation date also moves that date back.
+        for path in paths where !path.contains("new") {
+            var times = [timeval(tv_sec: 1_500_000_000, tv_usec: 0), timeval(tv_sec: 1_500_000_000, tv_usec: 0)]
+            utimes(home + "/" + path, &times)
+        }
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_500_000_000), .creationDate: Date(timeIntervalSince1970: 1_500_000_000)], ofItemAtPath: home + "/Apps/Old.app")
+        let tree = scan(home)
+        let found = Unused.find(in: tree.root, minimum: 1_000_000, before: Date(timeIntervalSince1970: 1_600_000_000), home: home, progress: TaskProgress())
+        // A package is judged by its folder, which macOS just read.
+        check(found.contains { $0.node.name == "old.mov" } && !found.contains { ["new.mov", "small.mov", "old.db", "binary"].contains($0.node.name) }, "only large old files: \(found.map(\.node.name))")
+    }
+
+    static func schedule() {
+        let now = Date(), day = 86_400.0
+        check(!Schedule.isDue(.off, last: nil) && Schedule.isDue(.daily, last: nil), "the first scheduled scan starts right away")
+        check(!Schedule.isDue(.daily, last: now - day / 2, now: now) && Schedule.isDue(.daily, last: now - day, now: now), "daily scans")
+        check(!Schedule.isDue(.weekly, last: now - 6 * day, now: now) && Schedule.isDue(.weekly, last: now - 7 * day, now: now), "weekly scans")
+        check(!Schedule.isDue(.monthly, last: now - 29 * day, now: now) && Schedule.isDue(.monthly, last: now - 30 * day, now: now), "monthly scans")
+        check(Schedule.isDue(.weekly, last: now + day, now: now), "a clock that was wrong doesn’t stop the schedule")
+        func disk(_ free: Int64) -> [Disk] { [Disk(path: "/", name: "Disk", total: 100, free: free)] }
+        var state = Schedule.almostFull(disk(9), percent: 10, warned: [])
+        check(state.new.count == 1, "a full disk gives a warning")
+        state = Schedule.almostFull(disk(8), percent: 10, warned: state.warned)
+        check(state.new.isEmpty, "one warning is enough")
+        state = Schedule.almostFull(disk(11), percent: 10, warned: state.warned)
+        state = Schedule.almostFull(disk(9), percent: 10, warned: state.warned)
+        check(state.new.isEmpty, "going around the limit doesn’t warn again")
+        state = Schedule.almostFull(disk(20), percent: 10, warned: state.warned)
+        check(Schedule.almostFull(disk(9), percent: 10, warned: state.warned).new.count == 1, "a disk that had space again warns again")
+        check(Schedule.almostFull(disk(1), percent: 0, warned: ["/"]).new.isEmpty, "warnings can be off")
+        let disks = Disk.all()
+        check(disks.first?.path == "/" && disks.allSatisfy { $0.total >= $0.free && $0.free >= 0 && !$0.name.isEmpty }, "disks: \(disks)")
+    }
+
+    static func leftovers(_ work: String) throws {
+        check(Leftovers.identifier("com.example.Editor.plist") == "com.example.Editor", "preferences have an identifier")
+        check(Leftovers.identifier("AB12CD34EF.com.example.shared") == "com.example.shared" && Leftovers.identifier("group.com.example.x") == "com.example.x", "shared containers have an identifier")
+        for name in ["com.apple.Safari", "group.com.apple.notes", "Code", "Google", "org.swift.swiftpm", "a.b"] { check(Leftovers.identifier(name) == nil, "\(name) isn’t from an app") }
+        check(Leftovers.name("com.spotify.client") == "Spotify" && Leftovers.name("com.example.Editor") == "Editor", "apps get a readable name")
+        let home = work + "/leftovers", library = home + "/Library/"
+        try write(library + "Application Support/com.gone.Editor/data", 20_000)
+        try write(library + "Application Support/Editor/more", 30_000)
+        try write(library + "Preferences/com.gone.Editor.plist", 100)
+        try write(library + "Containers/com.gone.Editor.Helper/x", 100)
+        try write(library + "Caches/com.here.App/x", 100)
+        try write(library + "Containers/com.here.App.Widget/x", 100)
+        try write(library + "Group Containers/AB12CD34EF.com.here/x", 100)
+        try write(library + "Caches/com.here.Other/x", 100)
+        try write(library + "Application Support/Other/x", 100)
+        try write(library + "Caches/com.registered.App/x", 100)
+        let list = Leftovers.find(home: home, installed: ["com.here.app"], isKnown: { $0 == "com.registered.App" }, progress: TaskProgress())
+        check(list.allSatisfy(\.recent), "new files may still be in use")
+        let later = Leftovers.find(home: home, installed: ["com.here.app"], isKnown: { $0 == "com.registered.App" }, now: Date(timeIntervalSinceNow: 40 * 86_400), progress: TaskProgress())
+        check(later.map(\.uncertain) == [false, true] && later[0].id == "com.gone.Editor", "old files of unknown developers come first")
+        check(Leftovers.name("io.branch.network.cache") == "Branch", "general words aren’t the name of an app")
+        check(Set(list.map(\.id)) == ["com.gone.Editor", "com.here.Other"], "leftovers: \(list.map(\.id))")
+        check(list[0].items.count == 4 && !list[0].shared && list[0].size >= 50_000, "all parts of an app are together: \(list[0].items.map(\.path))")
+        check(list[1].shared && list[1].items.count == 1, "files of a developer with other apps are marked")
+    }
+
+    static func reclaim(_ work: String) throws {
+        let base = work + "/reclaim", size = 4 << 20
+        try write(base + "/original", size)
+        for name in ["one", "two", "changed"] { clonefile(base + "/original", base + "/" + name, 0) }
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: base + "/changed"))
+        try handle.write(contentsOf: Data([1, 2, 3]))
+        try handle.close()
+        try write(base + "/linked", size, 7)
+        link(base + "/linked", base + "/link")
+        try write(base + "/alone", size, 8)
+        sync()
+        func freed(_ names: String..., outside: Reclaim.Outside = .init([])) -> Int64 { Reclaim.measure(names.map { base + "/" + $0 }, outside: outside)!.freed }
+        check(freed("alone") == Int64(size), "a normal file frees its size: \(freed("alone"))")
+        check(freed("one") < 100_000, "a clone frees almost nothing: \(freed("one"))")
+        check(freed("one", "two") < 100_000, "clones free nothing while one is left")
+        check(freed("link") == 0 && freed("link", "linked") == Int64(size), "hard links free their size together")
+        let tree = scan(base)
+        let changed = Reclaim.Outside([tree.blocks[ObjectIdentifier(tree.find(base + "/changed")!)]!])
+        let left = freed("original", "one", "two", outside: changed)
+        check(left > 0 && left < 1_000_000, "a changed copy keeps the shared part: \(left)")
+        try FileManager.default.removeItem(atPath: base + "/changed")
+        sync()
+        check(freed("original", "one", "two") == Int64(size), "the last clone frees the storage once: \(freed("original", "one", "two"))")
+        let all = Reclaim.measure([base])!
+        check(all.freed == Int64(3 * size) && all.used == all.freed, "a folder frees all of its files: \(all)")
+        check(Reclaim.measure([base], isCancelled: { true }) == nil, "measuring can stop")
+    }
+
+    static func wait<T>(_ work: @escaping () async throws -> T) -> Result<T, Error> {
+        let done = DispatchSemaphore(value: 0), box = UncheckedResult<T>()
+        Task.detached {
+            do { box.value = .success(try await work()) } catch { box.value = .failure(error) }
+            done.signal()
+        }
+        done.wait()
+        return box.value!
+    }
+
+    static func cloud() throws {
+        // An example from the documentation of AWS.
+        let example = CloudCredentials(user: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+        let signed = try CloudScanner.signS3("https://examplebucket.s3.amazonaws.com", path: "/", query: "max-keys=2&prefix=J", region: "us-east-1", example, date: Date(timeIntervalSince1970: 1_369_353_600))
+        check(signed.value(forHTTPHeaderField: "Authorization")!.hasSuffix("Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"), "the S3 signature is right")
+
+        for host in ["localhost", "192.168.1.5", "10.0.0.1", "nas", "nas.local", "172.20.1.1"] { check(CloudTarget.isLocal(host), "\(host) is local") }
+        for host in ["example.com", "8.8.8.8", "172.32.1.1", "192.168.1.5.example.com", "10.example.com"] { check(!CloudTarget.isLocal(host), "\(host) is not local") }
+        check((try? CloudTarget(service: .webdav, endpoint: "http://example.com").checked()) == nil, "passwords are not sent without encryption")
+        check((try? CloudTarget(service: .webdav, endpoint: "https://me:secret@example.com").checked()) == nil, "an address can’t hold a password")
+        let split = try CloudTarget(service: .webdav, endpoint: "https://example.com/dav/my%20files/").checked()
+        check(split.endpoint == "https://example.com" && split.prefix == "dav/my files", "a WebDAV address can include a folder: \(split)")
+
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", "Tests/cloud_server.py"]
+        (process.standardInput, process.standardOutput) = (input, output)
+        try process.run()
+        defer { try? input.fileHandleForWriting.close(); process.waitUntilExit() }
+        let port = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let server = "http://127.0.0.1:" + port
+        func list(_ target: CloudTarget, _ credentials: CloudCredentials, _ options: ScanOptions = ScanOptions()) throws -> FileTree {
+            let target = try target.checked()
+            return try wait { try await CloudScanner(target, credentials, options: options, progress: TaskProgress()).scan() }.get()
+        }
+        func fails(_ target: CloudTarget, _ credentials: CloudCredentials, _ text: String) {
+            do { _ = try list(target, credentials); check(false, "\(text) should fail") } catch { check(error.localizedDescription.contains(text), "\(text): \(error.localizedDescription)") }
+        }
+        let bucket = CloudTarget(service: .s3, endpoint: server + "/", region: "eu-west-1", bucket: "bucket"), keys = CloudCredentials(user: "id", secret: "secret/+", token: "session")
+        let tree = try list(bucket, keys)
+        check(tree.root.files == 5 && tree.root.folders == 6 && tree.root.logical == 1326, "S3 lists all pages: \(tree.root.files) \(tree.root.folders) \(tree.root.logical)")
+        check(tree.find("s3://bucket/photos/a b+c.jpg")?.logical == 1000 && tree.find("s3://bucket/photos/é/日本 & co.txt")?.modified == 1_714_979_289, "S3 names and dates are right")
+        check(tree.isRemote && !tree.isLocal && !tree.isDevice, "files on a server can’t be changed")
+        let part = try list(CloudTarget(service: .s3, endpoint: server, region: "eu-west-1", bucket: "bucket", prefix: "/photos/"), keys, ScanOptions(excluded: ["*.jpg"]))
+        check(part.root.files == 1 && part.find("s3://bucket/photos/é/日本 & co.txt") != nil, "S3 lists one folder and follows the scan settings")
+        fails(bucket, CloudCredentials(user: "id", secret: "wrong"), "SignatureDoesNotMatch")
+        fails(CloudTarget(service: .s3, endpoint: server, bucket: "missing"), keys, "NoSuchBucket")
+
+        let container = CloudTarget(service: .azure, endpoint: server, account: "account", bucket: "container")
+        let blobs = try list(container, CloudCredentials(secret: Data("test key".utf8).base64EncodedString()))
+        check(blobs.root.files == 5 && blobs.root.logical == 1326 && blobs.find("azure://account/container/docs/x.pdf")?.modified == 1_714_979_289, "Azure lists all pages")
+        check(try list(container, CloudCredentials(secret: "?sv=1&sig=a%2Bb")).root.files == 5, "Azure takes a shared access signature")
+        fails(container, CloudCredentials(secret: "d3Jvbmc="), "AuthenticationFailed")
+
+        let folder = CloudTarget(service: .webdav, endpoint: server + "/dav")
+        let files = try list(folder, CloudCredentials(user: "me", secret: "pass"))
+        check(files.root.files == 3 && files.root.logical == 1025 && files.find(server + "/dav/photos/é/日本 & co.txt")?.logical == 20, "WebDAV lists all folders: \(files.root.files) \(files.root.logical)")
+        check(files.incomplete && files.find(server + "/dav/docs")?.flags.contains(.unreadable) == true, "a closed WebDAV folder is marked")
+        fails(folder, CloudCredentials(user: "me", secret: "wrong"), "401")
+    }
+
     // Draws every graph for a visual check.
     static func pictures(_ path: String, _ output: String) throws {
         let tree = scan(path)
@@ -270,3 +652,5 @@ import AppKit
         }
     }
 }
+
+final class UncheckedResult<T>: @unchecked Sendable { var value: Result<T, Error>? }

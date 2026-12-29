@@ -23,7 +23,7 @@ enum Reports {
         init(_ url: URL) throws {
             target = url
             temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString.prefix(8))")
-            guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else { throw AppError("The report can’t be written to this folder.") }
+            guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else { throw AppError(String(localized: "The report can’t be written to this folder.")) }
             handle = try FileHandle(forWritingTo: temporary)
         }
         func write(_ text: String) throws {
@@ -38,7 +38,7 @@ enum Reports {
         func finish() throws {
             try flush()
             try handle.close()
-            guard rename(temporary.path, target.path) == 0 else { throw AppError("The report could not be saved.") }
+            guard rename(temporary.path, target.path) == 0 else { throw AppError(String(localized: "The report could not be saved.")) }
         }
         func discard() {
             try? handle.close()
@@ -101,7 +101,7 @@ enum Reports {
                 if node === tree.root { bits |= Bits.root }
                 let link = tree.links[ObjectIdentifier(node)]
                 try row([path.isEmpty ? "All Locations" : path, String(node.files), String(node.folders), String(node.logical), String(link?.physical ?? node.physical),
-                         Permissions.text(node), date(node.modified), "0x" + hex(UInt64(bits), 8), "0x" + hex(link?.inode ?? 0, 16), Owners.name(node.owner)], [1, 2, 3, 4])
+                         tree.isRemote ? "" : Permissions.text(node), date(node.modified), "0x" + hex(UInt64(bits), 8), "0x" + hex(link?.inode ?? 0, 16), tree.isRemote ? "" : Owners.name(node.owner)], [1, 2, 3, 4])
                 for child in node.children {
                     let next = node.kind == .computer ? child.name : path == "/" ? "/" + child.name : path + "/" + child.name
                     try add(child, next)
@@ -116,8 +116,8 @@ enum Reports {
         return String(repeating: "0", count: max(0, width - text.count)) + text
     }
 
-    static func save(_ groups: [DuplicateGroup], to url: URL) throws {
-        try write(url, ["SHA-256", "Name", "Logical Size", "Physical Size", "Last Change", "Shares Storage"]) { row in
+    static func save(_ groups: [DuplicateGroup], to url: URL, algorithm: DuplicateHash = .sha256) throws {
+        try write(url, [(groups.first?.algorithm ?? algorithm).rawValue, "Name", "Logical Size", "Physical Size", "Last Change", "Shares Storage"]) { row in
             for group in groups {
                 for file in group.files {
                     try row([group.hash, file.path, String(file.logical), String(file.physical), date(file.modified), group.isShared(file) ? "Yes" : "No"], [2, 3])
@@ -143,20 +143,22 @@ enum Reports {
         var loader = Loader()
         let isJSON = data.prefix(64).first { ![0xEF, 0xBB, 0xBF, 0x20, 0x09, 0x0A, 0x0D].contains($0) } == UInt8(ascii: "[")
         if isJSON {
-            guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw AppError("This file isn’t a scan report.") }
+            guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw AppError(String(localized: "This file isn’t a scan report.")) }
             for row in rows { try loader.add(columns.map { row[$0].map { "\($0)" } ?? "" }) }
         } else {
             var order: [Int]?
             try parseCSV(data) { fields in
                 if let order { try loader.add(order.map { $0 >= 0 && $0 < fields.count ? fields[$0] : "" }) } else {
                     let map = columns.map { fields.firstIndex(of: $0) ?? -1 }
-                    guard map.prefix(9).allSatisfy({ $0 >= 0 }) else { throw AppError("This file isn’t a scan report. Reports need English column names.") }
+                    guard map.prefix(9).allSatisfy({ $0 >= 0 }) else { throw AppError(String(localized: "This file isn’t a scan report. Reports need English column names.")) }
                     order = map
                 }
             }
         }
-        guard let tree = loader.finish() else { throw AppError("This report doesn’t contain a scan.") }
+        guard let tree = loader.finish() else { throw AppError(String(localized: "This report doesn’t contain a scan.")) }
         withLargeStack { tree.recompute(logical: logical, free: free, unknown: unknown) }
+        // A report has no date of its own.
+        tree.scanned = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
         return tree
     }
 
@@ -180,7 +182,7 @@ enum Reports {
                 } else if byte != 0x0D { field.append(byte) }
                 index += 1
             }
-            if quoted { throw AppError("The report is damaged or incomplete.") }
+            if quoted { throw AppError(String(localized: "The report is damaged or incomplete.")) }
             if !field.isEmpty || !fields.isEmpty { end(); try body(fields) }
         }
     }
@@ -198,7 +200,7 @@ enum Reports {
         mutating func add(_ row: [String]) throws {
             let path = row[0]
             guard let bits = UInt32(row[7].dropFirst(2), radix: 16), !path.isEmpty, let logical = Int64(row[3]), logical >= 0,
-                  let physical = Int64(row[4]), physical >= 0 else { throw AppError("The report contains an invalid row.") }
+                  let physical = Int64(row[4]), physical >= 0 else { throw AppError(String(localized: "The report contains an invalid row.")) }
             let kind: Kind
             if bits & Bits.computer != 0 { kind = .computer }
             else if bits & Bits.drive != 0 { kind = .volume }
@@ -206,16 +208,16 @@ enum Reports {
             else if bits & Bits.free != 0 { kind = .free }
             else if bits & Bits.unknown != 0 { kind = .unknown }
             else if bits & Bits.file != 0 { kind = .file }
-            else { throw AppError("The report contains an unsupported item.") }
+            else { throw AppError(String(localized: "The report contains an unsupported item.")) }
             if kind == .computer {
-                guard root == nil else { throw AppError("The report contains an invalid row.") }
+                guard root == nil else { throw AppError(String(localized: "The report contains an invalid row.")) }
                 root = Node("", .computer)
                 open = [(root!, "")]
                 return
             }
             while let last = open.last, last.node.kind != .computer, !path.hasPrefix(last.prefix) { open.removeLast() }
             let parent = open.last
-            if root != nil && parent == nil { throw AppError("The report contains an item without a folder.") }
+            if root != nil && parent == nil { throw AppError(String(localized: "The report contains an item without a folder.")) }
             let isRoot = parent == nil || parent!.node.kind == .computer
             // Free and unknown space are calculated again from the volume.
             if kind == .free || kind == .unknown {
@@ -229,7 +231,7 @@ enum Reports {
             let separator = path.hasPrefix("/") || !path.contains("\\") ? "/" : "\\"
             let trimmed = path.count > 1 && path.hasSuffix(separator) ? String(path.dropLast()) : path
             let node = Node(isRoot ? trimmed : String(trimmed.dropFirst(parent!.prefix.count)), kind)
-            guard isRoot || !node.name.isEmpty else { throw AppError("The report contains an invalid row.") }
+            guard isRoot || !node.name.isEmpty else { throw AppError(String(localized: "The report contains an invalid row.")) }
             node.logical = logical
             node.physical = physical
             node.modified = time(row[6])

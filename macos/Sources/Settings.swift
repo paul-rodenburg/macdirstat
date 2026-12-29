@@ -1,7 +1,8 @@
+import FinderSync
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general = "General", updates = "Updates", appearance = "Appearance", scanning = "Scanning", cleanups = "Cleanups"
+    case general = "General", updates = "Updates", appearance = "Appearance", scanning = "Scanning", background = "Background", cleanups = "Cleanups"
     var id: Self { self }
 
     var icon: String {
@@ -10,9 +11,13 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .updates: "arrow.triangle.2.circlepath"
         case .appearance: "paintpalette.fill"
         case .scanning: "internaldrive.fill"
+        case .background: "clock.fill"
         case .cleanups: "terminal.fill"
         }
     }
+
+    // The part of the square that the icon fills. Round icons can be larger than wide ones, as in System Settings.
+    var fill: Double { self == .general ? 0.75 : self == .updates || self == .background ? 0.68 : 0.65 }
 
     var color: Color {
         switch self {
@@ -20,17 +25,71 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .updates: .blue
         case .appearance: .purple
         case .scanning: .orange
+        case .background: .teal
         case .cleanups: .green
         }
     }
 
     var summary: String {
         switch self {
-        case .general: "Choose how sizes are shown and what needs a confirmation."
-        case .updates: "Get new versions, read release notes or go back to an earlier version."
-        case .appearance: "Choose how the graphs look."
-        case .scanning: "Choose what a scan includes. Changes apply to the next scan."
-        case .cleanups: "Add commands to the More Cleanups menu."
+        case .general: String(localized: "Choose how sizes are shown and what needs a confirmation.")
+        case .updates: String(localized: "Get new versions, read release notes or go back to an earlier version.")
+        case .appearance: String(localized: "Choose how the graphs look.")
+        case .scanning: String(localized: "Choose what a scan includes. Changes apply to the next scan.")
+        case .background: String(localized: "Watch your free space and scan on a schedule.")
+        case .cleanups: String(localized: "Add commands to the More Cleanups menu.")
+        }
+    }
+}
+
+// A setting that the search field can find. The title is also the ID of its row.
+struct SettingsItem: Identifiable, Hashable {
+    let tab: SettingsTab
+    let title: String
+    // Other texts in the same row.
+    var more: [String] = []
+    var id: String { title }
+
+    static let all: [SettingsItem] = [
+        .init(tab: .general, title: "Language"),
+        .init(tab: .general, title: "Measure by", more: ["Sizes", "Size on disk", "File size"]),
+        .init(tab: .general, title: "Show free space"),
+        .init(tab: .general, title: "Show unknown space", more: ["Snapshots, other volumes in the same container and items that can’t be read."]),
+        .init(tab: .general, title: "Ask before moving items to the Trash"),
+        .init(tab: .general, title: "Smallest file to check for duplicates"),
+        .init(tab: .general, title: "Duplicate hash", more: DuplicateHash.allCases.map(\.rawValue)),
+        .init(tab: .general, title: "Full Disk Access", more: ["Lets scans include Mail, Photos and other protected folders."]),
+        .init(tab: .general, title: "Scan with MacDirStat in Finder", more: ["Adds the command to the menu that opens when you right-click a folder or a disk."]),
+        .init(tab: .updates, title: "Software update", more: ["Updates"]),
+        .init(tab: .updates, title: "Install updates automatically"),
+        .init(tab: .updates, title: "Include prereleases"),
+        .init(tab: .updates, title: "Release notes"),
+        .init(tab: .updates, title: "Earlier versions", more: ["GitHub Releases"]),
+        .init(tab: .appearance, title: "App theme", more: ["Light", "Dark"]),
+        .init(tab: .appearance, title: "Style", more: ["Graph"] + GraphStyle.allCases.map(\.rawValue)),
+        .init(tab: .appearance, title: "Treemap layout", more: TreemapStyle.allCases.map(\.rawValue)),
+        .init(tab: .appearance, title: "Appearance", more: ["Classic has the original WinDirStat cushions."] + GraphPreset.allCases.map(\.rawValue)),
+        .init(tab: .appearance, title: "Show labels"),
+        .init(tab: .appearance, title: "Show folder frames"),
+        .init(tab: .scanning, title: "Include mounted volumes", more: ["Scan other disks and network volumes that are mounted inside a folder."]),
+        .init(tab: .scanning, title: "Skip hidden items"),
+        .init(tab: .scanning, title: "Skip files smaller than"),
+        .init(tab: .scanning, title: "Excluded items"),
+        .init(tab: .background, title: "Show free space in the menu bar"),
+        .init(tab: .background, title: "Open at login"),
+        .init(tab: .background, title: "Warn when a disk is almost full", more: ["Warnings"]),
+        .init(tab: .background, title: "Scan automatically", more: ["Scheduled Scans", "Warn when a folder grows"]),
+        .init(tab: .background, title: "Keep earlier scans", more: ["History", "Delete Earlier Scans…"]),
+        .init(tab: .cleanups, title: "Add Cleanup", more: ["Cleanups", "Command"])
+    ]
+
+    // Every word has to be somewhere in the texts of the setting or in the name of its page.
+    static func find(_ text: String) -> [SettingsItem] {
+        let words = text.split(separator: " ")
+        return all.filter { item in
+            // The English names also work in other languages.
+            let names = [item.title, item.tab.rawValue] + item.more, texts = names + names.map(Localization.text)
+            return words.allSatisfy { word in texts.contains { $0.localizedStandardContains(word) } }
         }
     }
 }
@@ -38,16 +97,74 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class SettingsNavigation {
     static let shared = SettingsNavigation()
-    var tab = SettingsTab.general
+    // Each new page goes into the history, like in System Settings.
+    var tab: SettingsTab {
+        get { current }
+        set {
+            found = nil
+            guard newValue != current else { return }
+            earlier.append(current)
+            later = []
+            current = newValue
+        }
+    }
+    // The search result that is pointed out on its page.
+    private(set) var found: String?
+    private var current = SettingsTab.general
+    private var earlier: [SettingsTab] = []
+    private var later: [SettingsTab] = []
+    var canGoBack: Bool { !earlier.isEmpty }
+    var canGoForward: Bool { !later.isEmpty }
+
+    func back() {
+        guard let page = earlier.popLast() else { return }
+        later.append(current)
+        (current, found) = (page, nil)
+    }
+
+    func forward() {
+        guard let page = later.popLast() else { return }
+        earlier.append(current)
+        (current, found) = (page, nil)
+    }
+
+    func show(_ item: SettingsItem) {
+        tab = item.tab
+        found = item.id
+    }
+}
+
+extension View {
+    // Lets the search scroll to this row and point it out.
+    func setting(_ title: String) -> some View { modifier(SettingRow(title: title)) }
+}
+
+private struct SettingRow: ViewModifier {
+    let title: String
+    @State private var lit = false
+
+    func body(content: Content) -> some View {
+        content
+            .background { RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(lit ? 0.3 : 0)).padding(.horizontal, -6).padding(.vertical, -4) }
+            .id(title)
+            .task(id: SettingsNavigation.shared.found) {
+                guard SettingsNavigation.shared.found == title else { return lit = false }
+                withAnimation(.easeIn(duration: 0.2)) { lit = true }
+                try? await Task.sleep(for: .seconds(1.6))
+                withAnimation(.easeOut(duration: 0.6)) { lit = false }
+            }
+    }
 }
 
 private struct SettingsIcon: View {
     let tab: SettingsTab
     var size = 20.0
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.25, style: .continuous).fill(tab.color.gradient)
-            .overlay { Image(systemName: tab.icon).font(.system(size: size * 0.55, weight: .medium)).foregroundStyle(.white) }
-            .frame(width: size, height: size).accessibilityHidden(true)
+        RoundedRectangle(cornerRadius: size * 0.25, style: .continuous).fill(LinearGradient(colors: [tab.color.mix(with: .white, by: 0.1), tab.color], startPoint: .top, endPoint: .bottom))
+            .overlay { Image(systemName: tab.icon).resizable().fontWeight(.medium).scaledToFit().frame(width: size * tab.fill, height: size * tab.fill).foregroundStyle(.white) }
+            .frame(width: size, height: size)
+            .shadow(color: .black.opacity(0.22), radius: size * 0.03, y: size * 0.02)
+            .accessibilityHidden(true)
     }
 }
 
@@ -70,55 +187,99 @@ struct SettingsView: View {
     @AppStorage("excluded") private var excluded = ""
     @AppStorage("prereleases") private var prereleases = false
     @State private var cleanups = CustomCleanup.load()
+    @State private var search = ""
+    @State private var scrolled = false
     @State private var notes = false
     @State private var versions = false
     @State private var fullAccess = DiskAccess.isGranted
+    @State private var finderMenu = FIFinderSyncController.isExtensionEnabled
 
     var body: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
-            List(SettingsTab.allCases, selection: Binding<SettingsTab?>(get: { navigation.tab }, set: { if let value = $0 { navigation.tab = value } })) { tab in
-                Label { Text(tab.rawValue) } icon: { SettingsIcon(tab: tab) }.tag(tab)
-            }
-            .toolbar(removing: .sidebarToggle)
-            .navigationSplitViewColumnWidth(200)
+            sidebar
+                .searchable(text: $search, placement: .sidebar, prompt: Text("Search"))
+                .toolbar(removing: .sidebarToggle)
+                .navigationSplitViewColumnWidth(220)
         } detail: {
-            Form {
-                Section {
-                    VStack(spacing: 6) {
-                        SettingsIcon(tab: navigation.tab, size: 52)
-                        Text(navigation.tab.rawValue).font(.title2.bold())
-                        Text(navigation.tab.summary).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }.frame(maxWidth: .infinity).padding(.vertical, 6).accessibilityElement(children: .combine)
+            ScrollViewReader { scroll in
+                Form {
+                    Section {
+                        VStack(spacing: 2) {
+                            SettingsIcon(tab: navigation.tab, size: 48).padding(.bottom, 10)
+                            Text(LocalizedStringKey(navigation.tab.rawValue)).font(.title.bold())
+                                // The toolbar takes over the title once this one is behind it.
+                                .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY < 52 } action: { scrolled = $0 }
+                            Text(navigation.tab.summary).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        }.frame(maxWidth: .infinity).padding(.top, 16).padding(.bottom, 10).accessibilityElement(children: .combine)
+                    }
+                    page
                 }
-                page
+                .formStyle(.grouped).id(navigation.tab)
+                .task(id: navigation.found) {
+                    guard let found = navigation.found else { return }
+                    // A new page needs a moment before it can scroll.
+                    try? await Task.sleep(for: .milliseconds(100))
+                    withAnimation { scroll.scrollTo(found, anchor: .center) }
+                }
             }
-            .formStyle(.grouped).id(navigation.tab).navigationTitle(navigation.tab.rawValue)
+            .navigationTitle(Localization.text(navigation.tab.rawValue))
+            .toolbar(removing: scrolled ? nil : .title)
+            .toolbar {
+                ToolbarItemGroup(placement: .navigation) {
+                    Button("Back", systemImage: "chevron.left") { navigation.back() }.disabled(!navigation.canGoBack).keyboardShortcut("[").help("Back")
+                    Button("Forward", systemImage: "chevron.right") { navigation.forward() }.disabled(!navigation.canGoForward).keyboardShortcut("]").help("Forward")
+                }
+            }
+            .onChange(of: navigation.tab) { scrolled = false }
         }
         .frame(minWidth: 700, minHeight: 480)
         .sheet(isPresented: $notes) { ReleaseNotes(update: updates.note) }
         .sheet(isPresented: $versions, onDismiss: { updates.recovery = false }) { VersionBrowser(updates: updates) }
         .onChange(of: updates.recovery, initial: true) { if updates.recovery { versions = true } }
         .onChange(of: cleanups) { CustomCleanup.save(cleanups) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in fullAccess = DiskAccess.isGranted }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            fullAccess = DiskAccess.isGranted
+            finderMenu = FIFinderSyncController.isExtensionEnabled
+        }
     }
+
+    @ViewBuilder private var sidebar: some View {
+        let text = search.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty {
+            List(SettingsTab.allCases, selection: Binding<SettingsTab?>(get: { navigation.tab }, set: { if let value = $0 { navigation.tab = value } })) { row($0).tag($0) }
+        } else {
+            let items = SettingsItem.find(text)
+            List(selection: Binding<String?>(get: { navigation.found }, set: { id in if let item = items.first(where: { $0.id == id }) { navigation.show(item) } })) {
+                ForEach(SettingsTab.allCases.filter { tab in items.contains { $0.tab == tab } }) { tab in
+                    row(tab).selectionDisabled()
+                    ForEach(items.filter { $0.tab == tab }) { Text(LocalizedStringKey($0.title)).lineLimit(2).padding(.leading, 28).tag($0.id) }
+                }
+            }
+            .overlay { if items.isEmpty { Text("No Results for “\(text)”").foregroundStyle(.secondary).multilineTextAlignment(.center).padding() } }
+        }
+    }
+
+    private func row(_ tab: SettingsTab) -> some View { Label { Text(LocalizedStringKey(tab.rawValue)) } icon: { SettingsIcon(tab: tab) } }
 
     @ViewBuilder private var page: some View {
         switch navigation.tab {
         case .general:
+            Section { LanguagePicker().setting("Language") }
             Section("Sizes") {
                 Picker("Measure by", selection: $logical) {
                     Text("Size on disk").tag(false)
                     Text("File size").tag(true)
-                }
-                Toggle("Show free space", isOn: $free)
+                }.setting("Measure by")
+                Toggle("Show free space", isOn: $free).setting("Show free space")
                 Toggle(isOn: $unknown) {
                     Text("Show unknown space")
                     Text("Snapshots, other volumes in the same container and items that can’t be read.")
-                }
+                }.setting("Show unknown space")
             }
             Section("Files") {
-                Toggle("Ask before moving items to the Trash", isOn: $confirmTrash)
-                MinimumSizePicker(title: "Smallest file to check for duplicates")
+                Toggle("Ask before moving items to the Trash", isOn: $confirmTrash).setting("Ask before moving items to the Trash")
+                MinimumSizePicker(title: String(localized: "Smallest file to check for duplicates")).setting("Smallest file to check for duplicates")
+                HashPicker().setting("Duplicate hash")
             }
             Section {
                 LabeledContent {
@@ -126,7 +287,13 @@ struct SettingsView: View {
                 } label: {
                     Text("Full Disk Access")
                     Text("Lets scans include Mail, Photos and other protected folders.")
-                }
+                }.setting("Full Disk Access")
+                LabeledContent {
+                    if finderMenu { Label("Turned on", systemImage: "checkmark.circle.fill").foregroundStyle(.green) } else { Button("Open Settings…") { FIFinderSyncController.showExtensionManagementInterface() } }
+                } label: {
+                    Text("Scan with MacDirStat in Finder")
+                    Text("Adds the command to the menu that opens when you right-click a folder or a disk.")
+                }.setting("Scan with MacDirStat in Finder")
             }
         case .updates:
             Section {
@@ -135,29 +302,29 @@ struct SettingsView: View {
                 } label: {
                     Text("MacDirStat \(VersionNote.current)")
                     Text(updates.status)
-                }
+                }.setting("Software update")
                 if updates.working { ProgressView(value: updates.fraction).progressViewStyle(.linear) }
-                Toggle("Install updates automatically", isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic)).disabled(!updates.supportsInstallation)
-                Toggle("Include prereleases", isOn: $prereleases)
+                Toggle("Install updates automatically", isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic)).disabled(!updates.supportsInstallation).setting("Install updates automatically")
+                Toggle("Include prereleases", isOn: $prereleases).setting("Include prereleases")
             }
             Section {
-                LabeledContent("Release notes") { Button("View…") { notes = true } }
-                LabeledContent("Earlier versions") { Button("Choose Version…") { versions = true } }
+                LabeledContent("Release notes") { Button("View…") { notes = true } }.setting("Release notes")
+                LabeledContent("Earlier versions") { Button("Choose Version…") { versions = true } }.setting("Earlier versions")
                 Link("GitHub Releases", destination: Updates.releases)
             }
         case .appearance:
             Section {
-                Picker("App theme", selection: $theme) { ForEach(["System", "Light", "Dark"], id: \.self) { Text($0).tag($0) } }
+                Picker("App theme", selection: $theme) { ForEach(["System", "Light", "Dark"], id: \.self) { Text(LocalizedStringKey($0)).tag($0) } }.setting("App theme")
             }
             Section("Graph") {
-                Picker("Style", selection: $style) { ForEach(GraphStyle.allCases) { Text($0.rawValue).tag($0) } }
-                Picker("Treemap layout", selection: $layout) { ForEach(TreemapStyle.allCases) { Text($0.rawValue).tag($0) } }
-                Picker(selection: $preset) { ForEach(GraphPreset.allCases) { Text($0.rawValue).tag($0) } } label: {
+                Picker("Style", selection: $style) { ForEach(GraphStyle.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }.setting("Style")
+                Picker("Treemap layout", selection: $layout) { ForEach(TreemapStyle.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }.setting("Treemap layout")
+                Picker(selection: $preset) { ForEach(GraphPreset.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } } label: {
                     Text("Appearance")
                     Text("Classic has the original WinDirStat cushions.")
-                }
-                Toggle("Show labels", isOn: $labels)
-                Toggle("Show folder frames", isOn: $frames)
+                }.setting("Appearance")
+                Toggle("Show labels", isOn: $labels).setting("Show labels")
+                Toggle("Show folder frames", isOn: $frames).setting("Show folder frames")
             }
             Section("Preview") { PresetPreview(options: GraphOptions(style: style, layout: layout, look: preset.look, frames: frames, labels: labels)).frame(height: 170) }
         case .scanning:
@@ -165,20 +332,21 @@ struct SettingsView: View {
                 Toggle(isOn: $followMounts) {
                     Text("Include mounted volumes")
                     Text("Scan other disks and network volumes that are mounted inside a folder.")
-                }
-                Toggle("Skip hidden items", isOn: $skipHidden)
+                }.setting("Include mounted volumes")
+                Toggle("Skip hidden items", isOn: $skipHidden).setting("Skip hidden items")
                 Picker("Skip files smaller than", selection: $minimumSize) {
                     Text("Include all").tag(0)
                     Text("100 KB").tag(100)
                     Text("1 MB").tag(1000)
                     Text("10 MB").tag(10_000)
-                }
+                }.setting("Skip files smaller than")
             }
             Section {
-                TextEditor(text: $excluded).font(.body.monospaced()).frame(minHeight: 110).scrollContentBackground(.hidden)
+                TextEditor(text: $excluded).font(.body.monospaced()).frame(minHeight: 110).scrollContentBackground(.hidden).setting("Excluded items")
             } header: { Text("Excluded items") } footer: {
                 Text("One name or path on each line, such as node_modules, *.tmp or /Users/me/Archive. A line with a slash matches the whole path.").font(.caption).foregroundStyle(.secondary)
             }
+        case .background: BackgroundSettings()
         case .cleanups:
             ForEach($cleanups) { $item in
                 Section {
@@ -192,11 +360,25 @@ struct SettingsView: View {
                 }
             }
             Section {
-                Button("Add Cleanup") { cleanups.append(CustomCleanup()) }
+                Button("Add Cleanup") { cleanups.append(CustomCleanup()) }.setting("Add Cleanup")
             } footer: {
                 Text("Commands run in zsh once for each selected item. \"$1\" is its path. Keep the quotes, so names with spaces work.").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+// Use macOS’s per-app language preference so AppKit, SwiftUI and the system menus agree on relaunch.
+private struct LanguagePicker: View {
+    @State private var language = Localization.chosen
+
+    var body: some View {
+        Picker("Language", selection: $language) {
+            Text("System").tag("")
+            Divider()
+            ForEach(Localization.names, id: \.code) { Text(verbatim: $0.name).tag($0.code) }
+        }
+        .onChange(of: language) { Localization.shared.choose(language) }
     }
 }
 

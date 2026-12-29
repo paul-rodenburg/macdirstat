@@ -12,6 +12,7 @@ enum CommandLineTool {
 
     Reports use JSON if FILE ends in .json and CSV otherwise. An existing FILE is replaced.
     --exclude PATTERN    Skip matching names or paths. Can be used more than once.
+    --hash ALGORITHM     Duplicate hash: SHA-256 (default), SHA-384 or SHA-512.
     --minimum BYTES      Smallest file to compare for duplicates. The default is 1.
 
     The exit status is 0 on success, 1 on failure and 2 if some folders could not be read.
@@ -23,13 +24,21 @@ enum CommandLineTool {
         if first == "--version" { print(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0"); return 0 }
         guard ["--save-to", "--save-dupes-to", "--save-perms-to"].contains(first) else { return fail("Unknown option \(first). Use --help for a list.") }
         var paths = [String](), options = ScanOptions(), minimum: Int64 = 1
+        var algorithm = DuplicateHash.sha256
         var index = 2
         while index < arguments.count {
             let argument = arguments[index]
-            if argument == "--exclude" || argument == "--minimum" {
+            if argument == "--exclude" || argument == "--minimum" || argument == "--hash" {
                 guard index + 1 < arguments.count else { return fail("\(argument) needs a value.") }
                 index += 1
-                if argument == "--exclude" { options.excluded.append(arguments[index]) } else {
+                if argument == "--exclude" { options.excluded.append(arguments[index]) }
+                else if argument == "--hash" {
+                    let name = arguments[index].lowercased().replacingOccurrences(of: "-", with: "")
+                    guard first == "--save-dupes-to", let hash = DuplicateHash.allCases.first(where: { $0.rawValue.lowercased().replacingOccurrences(of: "-", with: "") == name }) else {
+                        return fail("Use --hash with --save-dupes-to and SHA-256, SHA-384 or SHA-512.")
+                    }
+                    algorithm = hash
+                } else {
                     guard let value = Int64(arguments[index]), value >= 0 else { return fail("--minimum needs a number of bytes.") }
                     minimum = value
                 }
@@ -47,7 +56,7 @@ enum CommandLineTool {
         do {
             switch first {
             case "--save-to": try Reports.save(tree, to: output)
-            case "--save-dupes-to": try Reports.save(Duplicates.find(in: tree.root, minimum: minimum, progress: TaskProgress()), to: output)
+            case "--save-dupes-to": try Reports.save(Duplicates.find(in: tree.root, minimum: minimum, algorithm: algorithm, progress: TaskProgress()), to: output, algorithm: algorithm)
             default: try Reports.savePermissions(Permissions.find(in: tree.root, progress: TaskProgress()), to: output)
             }
         } catch { return fail(error.localizedDescription) }

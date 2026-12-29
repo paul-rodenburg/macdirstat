@@ -1,3 +1,4 @@
+import CoreServices
 import CryptoKit
 import Darwin
 import Foundation
@@ -7,6 +8,10 @@ final class TaskProgress: @unchecked Sendable {
     private var done: Int64 = 0
     private var total: Int64 = 0
     private var cancelled = false
+    private var found = 0
+    // Files found so far, for work without a known end.
+    var files: Int { lock.withLock { found } }
+    func count(_ files: Int) { lock.withLock { found = files } }
     var fraction: Double? { lock.withLock { total > 0 ? min(1, Double(done) / Double(total)) : nil } }
     var isCancelled: Bool { lock.withLock { cancelled } }
     func cancel() { lock.withLock { cancelled = true } }
@@ -14,14 +19,27 @@ final class TaskProgress: @unchecked Sendable {
     func add(_ bytes: Int64) { lock.withLock { done += bytes } }
 }
 
+enum DuplicateHash: String, CaseIterable {
+    case sha256 = "SHA-256", sha384 = "SHA-384", sha512 = "SHA-512"
+
+    static var current: Self {
+        Self(rawValue: UserDefaults.standard.string(forKey: "duplicateHash") ?? "") ?? .sha256
+    }
+}
+
 final class DuplicateGroup {
+    let algorithm: DuplicateHash
     let hash: String
     let size: Int64
     var files: [Node]
     // Files with the same clone ID already share their blocks on APFS.
     var clones: [ObjectIdentifier: UInt64]
+    // The full size on disk. A clone counts as zero in the scan, because its blocks belong to another file.
+    let disk: [ObjectIdentifier: Int64]
 
-    init(hash: String, size: Int64, files: [Node], clones: [ObjectIdentifier: UInt64]) {
+    init(algorithm: DuplicateHash, hash: String, size: Int64, files: [Node], clones: [ObjectIdentifier: UInt64], disk: [ObjectIdentifier: Int64] = [:]) {
+        self.disk = disk
+        self.algorithm = algorithm
         self.hash = hash
         self.size = size
         self.files = files
@@ -38,7 +56,7 @@ final class DuplicateGroup {
         var seen = Set<UInt64>(), sizes = [Int64]()
         for file in files {
             if let id = clones[ObjectIdentifier(file)], !seen.insert(id).inserted { continue }
-            sizes.append(file.physical)
+            sizes.append(disk[ObjectIdentifier(file)] ?? file.physical)
         }
         return sizes.reduce(0, +) - (sizes.max() ?? 0)
     }
@@ -46,7 +64,7 @@ final class DuplicateGroup {
 }
 
 enum Duplicates {
-    static func find(in root: Node, minimum: Int64, progress: TaskProgress) -> [DuplicateGroup] {
+    static func find(in root: Node, minimum: Int64, algorithm: DuplicateHash = .sha256, progress: TaskProgress) -> [DuplicateGroup] {
         var sizes = [Int64: [Node]]()
         let finished = root.search { node in
             if node.kind == .file, node.logical >= max(1, minimum), node.flags.isDisjoint(with: [.symlink, .sharedLink, .cloudOnly, .unreadable]) {
@@ -59,23 +77,29 @@ enum Duplicates {
         let head: Int64 = 128 * 1024
         // Most files with equal sizes already differ at the start.
         progress.expect(candidates.reduce(0) { $0 + min($1.logical, head) })
-        let quick = grouped(candidates, limit: head, progress)
+        let quick = grouped(candidates, limit: head, algorithm, progress)
         let small = quick.filter { $0.files[0].logical <= head }
         let large = quick.filter { $0.files[0].logical > head }.flatMap(\.files)
         progress.expect(large.reduce(0) { $0 + $1.logical })
-        let groups = small + grouped(large, limit: nil, progress)
+        let groups = small + grouped(large, limit: nil, algorithm, progress)
         guard !progress.isCancelled else { return [] }
         return groups.map { group in
             let files = group.files.sorted { ($0.modified, $0.name) < ($1.modified, $1.name) }
             var clones = [ObjectIdentifier: UInt64]()
-            for file in files { clones[ObjectIdentifier(file)] = cloneID(file.path) }
-            return DuplicateGroup(hash: group.hash, size: files[0].logical, files: files, clones: clones)
+            var disk = [ObjectIdentifier: Int64]()
+            for file in files {
+                let path = file.path
+                var info = stat()
+                clones[ObjectIdentifier(file)] = cloneID(path)
+                if lstat(path, &info) == 0 { disk[ObjectIdentifier(file)] = Int64(info.st_blocks) * 512 }
+            }
+            return DuplicateGroup(algorithm: algorithm, hash: group.hash, size: files[0].logical, files: files, clones: clones, disk: disk)
         }.sorted { ($0.reclaimable, $0.physical) > ($1.reclaimable, $1.physical) }
     }
 
     private struct Key: Hashable { let size: Int64; let hash: String }
 
-    private static func grouped(_ files: [Node], limit: Int64?, _ progress: TaskProgress) -> [(hash: String, files: [Node])] {
+    private static func grouped(_ files: [Node], limit: Int64?, _ algorithm: DuplicateHash, _ progress: TaskProgress) -> [(hash: String, files: [Node])] {
         let lock = NSLock()
         var result = [Key: [Node]]()
         let queue = OperationQueue()
@@ -85,7 +109,7 @@ enum Duplicates {
                 avoidCloudDownloads()
                 for file in files[start..<min(start + 32, files.count)] {
                     guard !progress.isCancelled else { return }
-                    guard let hash = hash(file.path, limit: limit, progress) else { continue }
+                    guard let hash = hash(file.path, algorithm: algorithm, limit: limit, progress) else { continue }
                     lock.withLock { result[Key(size: file.logical, hash: hash), default: []].append(file) }
                 }
             }
@@ -94,12 +118,20 @@ enum Duplicates {
         return result.filter { $1.count > 1 }.map { ($0.hash, $1) }
     }
 
-    static func hash(_ path: String, limit: Int64? = nil, _ progress: TaskProgress? = nil) -> String? {
+    static func hash(_ path: String, algorithm: DuplicateHash = .sha256, limit: Int64? = nil, _ progress: TaskProgress? = nil) -> String? {
         let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         _ = fcntl(descriptor, F_NOCACHE, 1)
-        var hasher = SHA256()
+        switch algorithm {
+        case .sha256: return digest(SHA256(), descriptor, limit, progress)
+        case .sha384: return digest(SHA384(), descriptor, limit, progress)
+        case .sha512: return digest(SHA512(), descriptor, limit, progress)
+        }
+    }
+
+    private static func digest<H: HashFunction>(_ initial: H, _ descriptor: Int32, _ limit: Int64?, _ progress: TaskProgress?) -> String? {
+        var hasher = initial
         var left = limit ?? .max
         let size = 1 << 20
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 4096)
@@ -124,6 +156,66 @@ enum Duplicates {
         let status = getattrlist(path, &request, &result, 12, UInt32(FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW))
         let id = UInt64(result.2) << 32 | UInt64(result.1)
         return status == 0 && result.0 == 12 && id != 0 ? id : nil
+    }
+}
+
+// Large files that nobody opened or changed for a long time.
+enum Unused {
+    struct Item {
+        let node: Node
+        let used: Int64
+    }
+
+    static func find(in root: Node, minimum: Int64, before: Date, home: String = NSHomeDirectory(), progress: TaskProgress) -> [Item] {
+        let limit = Int64(before.timeIntervalSince1970)
+        // Apps manage the files here on their own, and macOS doesn’t record when they use them.
+        let library = home + "/Library", synced = [library + "/Mobile Documents", library + "/CloudStorage"]
+        let system: Set<String> = ["/System", "/Library", "/private", "/usr", "/opt", "/bin", "/sbin", "/cores"]
+        var result = [Item]()
+
+        func check(_ node: Node, _ path: String, _ modified: Int64) {
+            guard node.physical >= minimum, modified < limit, node.flags.isDisjoint(with: [.symlink, .cloudOnly, .unreadable]) else { return }
+            let used = max(modified, lastUsed(path))
+            if used < limit { result.append(Item(node: node, used: used)) }
+        }
+        func visit(_ node: Node, _ path: String) {
+            guard !progress.isCancelled, node.physical >= minimum else { return }
+            if node.isLeaf {
+                if node.kind == .file { check(node, path, node.modified) }
+                return
+            }
+            if system.contains(path) || path == library || node.name == ".Trash" {
+                if path == library { for child in node.children where synced.contains(path + "/" + child.name) { visit(child, path + "/" + child.name) } }
+                return
+            }
+            // An app or a photo library is one item for the person who uses it.
+            if !node.flags.contains(.root), isPackage(node.name) {
+                var newest = node.modified
+                node.visit { if $0.isLeaf { newest = max(newest, $0.modified) } }
+                return check(node, path, newest)
+            }
+            for child in node.children { visit(child, path == "/" ? "/" + child.name : path + "/" + child.name) }
+        }
+        if root.kind == .computer { for node in root.children { visit(node, node.name) } } else { visit(root, root.path) }
+        return result.sorted { $0.node.physical > $1.node.physical }
+    }
+
+    private static func isPackage(_ name: String) -> Bool {
+        ["app", "photoslibrary", "musiclibrary", "tvlibrary", "imovielibrary", "fcpbundle", "logicx", "band", "sparsebundle", "bundle", "framework", "plugin", "pvm", "utm", "vmwarevm", "xcarchive", "rtfd", "key", "pages", "numbers"]
+            .contains(Node.fileExtension(name))
+    }
+
+    // Finder’s "last opened" date only covers files that were opened by an app, so other dates count too.
+    static func lastUsed(_ path: String) -> Int64 {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return .max }
+        var dates = [Int64(info.st_atimespec.tv_sec), Int64(info.st_birthtimespec.tv_sec)]
+        if let item = MDItemCreate(nil, path as CFString) {
+            for key in [kMDItemLastUsedDate, kMDItemDateAdded] {
+                if let date = MDItemCopyAttribute(item, key) as? Date { dates.append(Int64(date.timeIntervalSince1970)) }
+            }
+        }
+        return dates.max()!
     }
 }
 
@@ -204,10 +296,10 @@ enum Permissions {
 
     static func reason(_ node: Node) -> String? {
         guard node.kind == .file || node.kind == .folder, !node.flags.contains(.symlink) else { return nil }
-        if node.flags.contains(.unreadable) { return "Can’t be read" }
-        if node.isLeaf, node.mode & 0o6000 != 0 { return node.mode & 0o4000 != 0 ? "Runs as its owner" : "Runs as its group" }
-        if node.mode & 0o002 != 0, node.mode & 0o1000 == 0 { return "Everyone can write" }
-        if let parent = node.parent, parent.kind != .computer, parent.owner != node.owner { return "Owner differs from its folder" }
+        if node.flags.contains(.unreadable) { return String(localized: "Can’t be read") }
+        if node.isLeaf, node.mode & 0o6000 != 0 { return node.mode & 0o4000 != 0 ? String(localized: "Runs as its owner") : String(localized: "Runs as its group") }
+        if node.mode & 0o002 != 0, node.mode & 0o1000 == 0 { return String(localized: "Everyone can write") }
+        if let parent = node.parent, parent.kind != .computer, parent.owner != node.owner { return String(localized: "Owner differs from its folder") }
         return nil
     }
 
@@ -231,30 +323,5 @@ enum Permissions {
             guard parts.count >= 6 else { return String(line) }
             return "\(parts[2]) \(parts[4].replacingOccurrences(of: ",", with: " ")) \(parts[5].replacingOccurrences(of: ",", with: ", "))"
         }.joined(separator: "\n")
-    }
-}
-
-// Groups files by the time since their last change to compare storage costs.
-struct StorageAge {
-    struct Tier: Identifiable {
-        let id: Int
-        let name: String
-        var files = 0
-        var bytes: Int64 = 0
-    }
-    static let names = ["Hot", "Cool", "Cold", "Archive"]
-    var tiers: [Tier]
-
-    init(_ root: Node, days: [Int], logical: Bool) {
-        var counts = [Int](repeating: 0, count: 4), bytes = [Int64](repeating: 0, count: 4)
-        let now = Int64(Date().timeIntervalSince1970)
-        root.visit { node in
-            guard node.kind == .file else { return }
-            let age = Int((now - node.modified) / 86400)
-            let tier = days.firstIndex { age < $0 } ?? 3
-            counts[tier] += 1
-            bytes[tier] += node.size(logical)
-        }
-        tiers = (0..<4).map { Tier(id: $0, name: Self.names[$0], files: counts[$0], bytes: bytes[$0]) }
     }
 }

@@ -28,39 +28,40 @@ enum ItemMenu {
             return child
         }
         let real = session.real, removable = session.removable
-        let live = session.tree?.imported == false && !real.isEmpty
-        add("Open", enabled: live) { session.open() }
-        add("Quick Look", enabled: live) { session.preview() }
-        add("Show in Finder", enabled: live) { session.reveal() }
-        add("Open in Terminal", enabled: live) { session.openTerminal() }
-        add("Copy Path", enabled: !real.isEmpty) { session.copyPaths() }
+        let live = session.tree?.isLocal == true && !real.isEmpty
+        add(String(localized: "Open"), enabled: live) { session.open() }
+        add(String(localized: "Quick Look"), enabled: live) { session.preview() }
+        add(String(localized: "Show in Finder"), enabled: live) { session.reveal() }
+        add(String(localized: "Open in Terminal"), enabled: live) { session.openTerminal() }
+        add(String(localized: "Copy Path"), enabled: !real.isEmpty) { session.copyPaths() }
         menu.addItem(.separator())
         if graph || session.pane == .files {
-            add("Zoom In", enabled: !session.selection.isEmpty) { session.zoomIn() }
-            add("Zoom Out", enabled: session.zoom != nil) { session.zoomOut() }
-            add("Select Parent", enabled: session.selection.first?.parent != nil) { session.selectParent() }
+            add(String(localized: "Zoom In"), enabled: !session.selection.isEmpty) { session.zoomIn() }
+            add(String(localized: "Zoom Out"), enabled: session.zoom != nil) { session.zoomOut() }
+            add(String(localized: "Select Parent"), enabled: session.selection.first?.parent != nil) { session.selectParent() }
         }
         if session.pane != .files, let node = session.selection.first {
-            add("Show in All Files") { session.select(node); session.pane = .files }
+            add(String(localized: "Show in All Files")) { session.select(node); session.pane = .files }
         }
         menu.addItem(.separator())
         if live, real.count == 1, let node = real.first, !node.isLeaf {
-            add("Scan in New Window") { Router.shared.scan([node.path], newWindow: true) }
+            add(String(localized: "Scan in New Window")) { Router.shared.scan([node.path], newWindow: true) }
         }
-        add("Refresh", enabled: session.canChange && live) { session.refresh(real) }
-        add("Exclude from Scans", enabled: session.canChange && live) { session.exclude() }
+        add(String(localized: "Refresh"), enabled: session.canChange && live) { session.refresh(real) }
+        add(String(localized: "Exclude from Scans"), enabled: session.canChange && live) { session.exclude() }
         menu.addItem(.separator())
         if session.pane == .duplicates {
-            add("Share Storage with Clones…", enabled: session.canChange) { session.shareDuplicates() }
+            add(String(localized: "Share Storage with Clones…"), enabled: session.canChange) { session.shareDuplicates() }
         }
-        add("Move to Trash…", enabled: !removable.isEmpty) { session.trash() }
-        add("Delete Immediately…", enabled: !removable.isEmpty) { session.delete() }
-        let more = submenu("More Cleanups")
-        add("Move To…", to: more, enabled: !removable.isEmpty) { session.move() }
-        add("Empty Folder…", to: more, enabled: removable.contains { !$0.isLeaf }) { session.emptyFolder() }
-        add("Remove Empty Folders…", to: more, enabled: session.canChange && real.contains { !$0.isLeaf }) { session.removeEmptyFolders() }
-        add("Remove Download Warning…", to: more, enabled: !removable.isEmpty) { session.removeQuarantine() }
-        add("Set Dates…", to: more, enabled: !removable.isEmpty) { session.sheet = .dates }
+        add(String(localized: "Move to Trash…"), enabled: !removable.isEmpty) { session.trash() }
+        add(String(localized: "Delete Immediately…"), enabled: !removable.isEmpty) { session.delete() }
+        add(String(localized: "Add to Deletion Queue"), enabled: !removable.isEmpty) { session.addToQueue() }
+        let more = submenu(String(localized: "More Cleanups"))
+        add(String(localized: "Move To…"), to: more, enabled: !removable.isEmpty) { session.move() }
+        add(String(localized: "Empty Folder…"), to: more, enabled: removable.contains { !$0.isLeaf }) { session.emptyFolder() }
+        add(String(localized: "Remove Empty Folders…"), to: more, enabled: session.canChange && real.contains { !$0.isLeaf }) { session.removeEmptyFolders() }
+        add(String(localized: "Remove Download Warning…"), to: more, enabled: !removable.isEmpty) { session.removeQuarantine() }
+        add(String(localized: "Set Dates…"), to: more, enabled: !removable.isEmpty) { session.sheet = .dates }
         let custom = CustomCleanup.load().filter { !$0.command.isEmpty }
         if !custom.isEmpty {
             more.addItem(.separator())

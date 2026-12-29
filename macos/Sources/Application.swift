@@ -14,13 +14,31 @@ final class Router {
     var openWindow: ((ScanRequest) -> Void)?
     private var pending: [URL] = []
 
-    var hasScans: Bool { sessions.contains { $0.phase == .ready && $0.tree?.imported == false } }
+    var hasScans: Bool { sessions.contains { $0.phase == .ready && $0.tree?.isLocal == true } }
+
+    var hasWindows: Bool { !sessions.isEmpty }
 
     func add(_ session: Session) {
         if !sessions.contains(where: { $0 === session }) { sessions.append(session) }
     }
 
+    func deleted(_ paths: [String], changed: Set<String>) {
+        for session in sessions { session.deleted(paths, changed: changed) }
+    }
+
     func remove(_ session: Session) { sessions.removeAll { $0 === session } }
+
+    // Brings a scan window to the front.
+    func show() { (sessions.first { $0.window?.isMainWindow == true } ?? sessions.last)?.window?.makeKeyAndOrderFront(nil) }
+
+    // Parts of the disks that scanned files outside these paths share with other files.
+    func sharedBlocks(outside paths: [String]) -> [BlockMap] {
+        sessions.compactMap { $0.phase == .ready ? $0.tree : nil }.filter { $0.isLocal && !$0.blocks.isEmpty }.flatMap { tree -> [BlockMap] in
+            var inside = Set<ObjectIdentifier>()
+            for path in paths { tree.find(path)?.visit { if $0.isLeaf { inside.insert(ObjectIdentifier($0)) } } }
+            return tree.blocks.compactMap { inside.contains($0.key) ? nil : $0.value }
+        }
+    }
 
     func openPending(in session: Session) {
         guard !pending.isEmpty else { return }
@@ -43,8 +61,8 @@ final class Router {
         let folders = files.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }.map(\.path)
         if !folders.isEmpty { scan(folders, newWindow: !session.isBlank, in: session) }
         else if let report = files.first, ["csv", "json"].contains(report.pathExtension.lowercased()) {
-            if session.isBlank { session.openReport(report) } else { session.error = "Choose New Scan first, then open the report." }
-        } else { session.error = "Drop a folder, a disk or a saved scan report." }
+            if session.isBlank { session.openReport(report) } else { session.error = String(localized: "Choose New Scan first, then open the report.") }
+        } else { session.error = String(localized: "Drop a folder, a disk or a saved scan report.") }
     }
 
     func scan(_ paths: [String], newWindow: Bool, in session: Session? = nil) {
@@ -55,8 +73,18 @@ final class Router {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
+        MenuLanguage.shared.start()
         let recovery = LaunchRecovery.begin()
         Updates.shared.start()
+        // macOS tells an app when it opens at login. It then starts without a window.
+        if let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == kAEOpenApplication,
+           event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem { Background.quiet = true }
+        if Background.quiet, !recovery {
+            NSApp.setActivationPolicy(.accessory)
+            for window in NSApp.windows where window.canBecomeMain { window.close() }
+        }
+        Background.shared.start()
+        AppActions.updateAppShortcutParameters()
         if recovery {
             SettingsNavigation.shared.tab = .updates
             Updates.shared.recovery = true
@@ -64,7 +92,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) { Router.shared.open(urls) }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !DeletionQueue.shared.running && !Background.shared.isActive }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard !hasVisibleWindows, !Router.shared.hasWindows else { return true }
+        NSApp.setActivationPolicy(.regular)
+        Router.shared.openWindow?(ScanRequest(paths: []))
+        return false
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard DeletionQueue.shared.running else { return .terminateNow }
+        return Session.confirm(String(localized: "Stop deleting and quit?"), String(localized: "MacDirStat is still deleting files. Items that are already gone can’t be restored."), String(localized: "Quit"), critical: true) ? .terminateNow : .terminateCancel
+    }
     func applicationWillTerminate(_ notification: Notification) { LaunchRecovery.finish() }
 
     @MainActor @objc func scanFolders(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
@@ -78,7 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum Main {
     static func main() {
         UserDefaults.standard.register(defaults: Preferences.defaults)
-        if let status = CommandLineTool.run(Array(CommandLine.arguments.dropFirst())) { exit(status) }
+        Background.quiet = CommandLine.arguments.contains("--background")
+        if !Background.quiet, let status = CommandLineTool.run(Array(CommandLine.arguments.dropFirst())) { exit(status) }
         MacDirStatApp.main()
     }
 }
@@ -86,29 +125,35 @@ enum Main {
 struct MacDirStatApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @AppStorage("theme") private var theme = "System"
+    @AppStorage("menuBar") private var menuBar = false
     private let updates = Updates.shared
+    private let localization = Localization.shared
 
     var body: some Scene {
         WindowGroup(for: ScanRequest.self) { $request in
-            WorkspaceView(request: request).environment(updates).modifier(RecoveryOpener())
+            WorkspaceView(request: request).modifier(LanguageEnvironment(state: localization.state)).environment(updates).modifier(RecoveryOpener())
                 .onChange(of: theme, initial: true) {
                     NSApp.appearance = theme == "Light" ? NSAppearance(named: .aqua) : theme == "Dark" ? NSAppearance(named: .darkAqua) : nil
                 }
         }
         .defaultSize(width: 1240, height: 800)
         .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(Background.quiet ? .suppressed : .automatic)
         // Folders from Finder go through the app delegate, so they don't open an extra window.
         .handlesExternalEvents(matching: [])
         .commands { AppCommands() }
 
-        Window("Settings", id: "settings") { SettingsView() }
+        MenuBarExtra(isInserted: $menuBar) { MenuBarView().modifier(LanguageEnvironment(state: localization.state)) } label: { MenuBarLabel() }
+            .menuBarExtraStyle(.window)
+
+        Window("Settings", id: "settings") { SettingsView().modifier(LanguageEnvironment(state: localization.state)) }
             .defaultSize(width: 740, height: 620)
             .restorationBehavior(.disabled)
             .defaultLaunchBehavior(.suppressed)
             .handlesExternalEvents(matching: [])
             .commandsRemoved()
 
-        Window("About MacDirStat", id: "about") { AboutView() }
+        Window("About MacDirStat", id: "about") { AboutView().modifier(LanguageEnvironment(state: localization.state)) }
             .windowResizability(.contentSize)
             .restorationBehavior(.disabled)
             .defaultLaunchBehavior(.suppressed)
@@ -144,6 +189,8 @@ struct AppCommands: Commands {
             Button("Settings…") { openWindow(id: "settings") }.keyboardShortcut(",")
         }
         CommandGroup(after: .newItem) {
+            Button("Scan MTP Device…") { session?.sheet = .device }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
+            Button("Scan Cloud Storage…") { session?.connection = nil; session?.sheet = .cloud }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
             Button("Scan Folder…") { chooseFolder() }.keyboardShortcut("o").disabled(session == nil || session?.phase == .scanning)
             Button("Open Report…") { session?.chooseReport() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(session == nil || session?.phase == .scanning)
         }
@@ -152,7 +199,7 @@ struct AppCommands: Commands {
             Button("Save Duplicates Report…") { session?.save(.duplicates) }.disabled(session?.duplicates?.isEmpty != false)
             Button("Save Permissions Report…") { session?.save(.permissions) }.disabled(session?.findings?.isEmpty != false)
             Divider()
-            Button("Scan Again") { session?.rescan() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(session?.canChange != true)
+            Button("Scan Again") { session?.rescan() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(session?.canRescan != true)
             Button("Refresh Selection") { if let session { session.refresh(session.real) } }.keyboardShortcut("r").disabled(session?.canChange != true || session?.selection.isEmpty != false)
         }
         CommandGroup(after: .pasteboard) {
@@ -163,7 +210,7 @@ struct AppCommands: Commands {
         CommandGroup(before: .sidebar) {
             Picker("Show", selection: Binding(get: { session?.pane ?? .files }, set: { session?.pane = $0 })) {
                 ForEach(Array(Pane.allCases.enumerated()), id: \.element) { index, pane in
-                    Text(pane.rawValue).tag(pane).keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
+                    Text(LocalizedStringKey(pane.rawValue)).tag(pane).keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
                 }
             }.pickerStyle(.inline).disabled(session?.phase != .ready)
             Divider()
@@ -178,19 +225,25 @@ struct AppCommands: Commands {
         }
         CommandMenu("Clean Up") {
             let ready = session?.removable.isEmpty == false
-            Button("Open") { session?.open() }.keyboardShortcut(.downArrow, modifiers: .command).disabled(session?.real.isEmpty != false)
-            Button("Quick Look") { session?.preview() }.keyboardShortcut("y").disabled(session?.real.isEmpty != false)
-            Button("Show in Finder") { session?.reveal() }.keyboardShortcut("r", modifiers: [.command, .option]).disabled(session?.real.isEmpty != false)
-            Button("Open in Terminal") { session?.openTerminal() }.disabled(session?.real.isEmpty != false)
+            Button("Open") { session?.open() }.keyboardShortcut(.downArrow, modifiers: .command).disabled(session?.canOpen != true || session?.real.isEmpty != false)
+            Button("Quick Look") { session?.preview() }.keyboardShortcut("y").disabled(session?.canOpen != true || session?.real.isEmpty != false)
+            Button("Show in Finder") { session?.reveal() }.keyboardShortcut("r", modifiers: [.command, .option]).disabled(session?.canOpen != true || session?.real.isEmpty != false)
+            Button("Open in Terminal") { session?.openTerminal() }.disabled(session?.canOpen != true || session?.real.isEmpty != false)
             Divider()
             Button("Move to Trash…") { session?.trash() }.keyboardShortcut(.delete).disabled(!ready)
             Button("Delete Immediately…") { session?.delete() }.keyboardShortcut(.delete, modifiers: [.command, .option]).disabled(!ready)
+            Button("Add to Deletion Queue") { session?.addToQueue() }.keyboardShortcut(.delete, modifiers: [.command, .control]).disabled(!ready)
+            Button("Show Deletion Queue") { session?.tool = .queue }.keyboardShortcut("9").disabled(session == nil || DeletionQueue.shared.review.isEmpty)
+            Divider()
             Button("Move To…") { session?.move() }.disabled(!ready)
             Button("Empty Folder…") { session?.emptyFolder() }.disabled(session?.removable.contains { !$0.isLeaf } != true)
             Button("Remove Empty Folders…") { session?.removeEmptyFolders() }.disabled(session?.canChange != true || session?.real.contains { !$0.isLeaf } != true)
             Divider()
             Button("Find Duplicates") { session?.findDuplicates() }.keyboardShortcut("d").disabled(session?.canChange != true)
-            Button("Check Permissions") { session?.findPermissions() }.disabled(session?.idle != true)
+            Button("Find Unused Files") { session?.findUnused() }.disabled(session?.canChange != true)
+            Button("Compare With Previous Scan") { if let entry = session?.earlierScans.first { session?.compare(entry) } }.disabled(session?.idle != true || session?.earlierScans.isEmpty != false)
+            Button("Find App Leftovers") { session?.tool = .leftovers; LeftoverSearch.shared.run() }.disabled(session == nil)
+            Button("Check Permissions") { session?.findPermissions() }.disabled(session?.idle != true || session?.tree?.isRemote == true)
             Button("Set Dates…") { session?.sheet = .dates }.disabled(!ready)
             Button("Remove Download Warning…") { session?.removeQuarantine() }.disabled(!ready)
             Divider()
@@ -208,7 +261,7 @@ struct AppCommands: Commands {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.prompt = "Scan"
+        panel.prompt = String(localized: "Scan")
         if panel.runModal() == .OK { Router.shared.open(panel.urls, in: session) }
     }
 }
@@ -240,11 +293,24 @@ private struct AboutView: View {
                 Button("Sparkle License") { open("Sparkle-LICENSE", nil) }
                 Link("Source Code", destination: Updates.project)
             }
-        }.padding(28).frame(width: 380)
+            HStack {
+                Button("libmtp") { open("libmtp-LICENSE", nil) }
+                Button("libusb") { open("libusb-LICENSE", nil) }
+            }
+        }.padding(28).frame(width: 410)
     }
 
     private func open(_ name: String, _ type: String?) {
         guard let url = Bundle.main.url(forResource: name, withExtension: type), let editor = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit") else { return }
         NSWorkspace.shared.open([url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
+    }
+}
+
+// The language, and the direction that it is read in.
+private struct LanguageEnvironment: ViewModifier {
+    let state: Localization.State
+
+    func body(content: Content) -> some View {
+        content.environment(\.locale, state.locale).environment(\.layoutDirection, state.rightToLeft ? .rightToLeft : .leftToRight)
     }
 }

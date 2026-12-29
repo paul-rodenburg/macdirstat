@@ -37,6 +37,8 @@
         <key>NSPortName</key><string>MacDirStat</string>
         <key>NSSendFileTypes</key><array><string>public.folder</string><string>public.volume</string></array>
     </dict></array>
+    <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+    <key>NSLocalNetworkUsageDescription</key><string>Scan a server in your own network after you add it.</string>
     <key>NSAppleEventsUsageDescription</key><string>Ask Finder to empty the Trash after you confirm it.</string>
     <key>NSDesktopFolderUsageDescription</key><string>Measure the files on your desktop.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Measure the files in Documents.</string>

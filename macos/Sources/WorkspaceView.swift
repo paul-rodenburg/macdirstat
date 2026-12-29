@@ -5,9 +5,10 @@ import UniformTypeIdentifiers
 extension View {
     func floatingControls(_ radius: CGFloat = 18) -> some View { glassEffect(.regular, in: .rect(cornerRadius: radius)) }
 
-    // macOS 27 draws a picker that switches between views differently from one that sets a value.
+    // A capsule like the one in Find My. The selection turns into a Liquid Glass lens while it is dragged.
     @ViewBuilder func viewSwitcher() -> some View {
-        if #available(macOS 27, *) { pickerStyle(.tabs) } else { pickerStyle(.segmented) }
+        Group { if #available(macOS 27, *) { pickerStyle(.tabs) } else { pickerStyle(.segmented) } }
+            .buttonBorderShape(.capsule).controlSize(.large)
     }
 }
 
@@ -41,12 +42,19 @@ struct WorkspaceView: View {
         NavigationSplitView {
             Sidebar(session: session).navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
         } detail: {
-            detail
+            Group {
+                switch session.tool {
+                case .queue: DeletionQueueView()
+                case .leftovers: LeftoversView()
+                case nil: detail
+                }
+            }
+                .safeAreaInset(edge: .bottom, spacing: 0) { DeletionBar() }
                 .frame(minWidth: 420, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
-                .navigationTitle(session.title)
-                .navigationSubtitle(subtitle)
+                .navigationTitle(session.tool == .queue ? String(localized: "Deletion Queue") : session.tool == .leftovers ? String(localized: "App Leftovers") : session.title)
+                .navigationSubtitle(session.tool == nil ? subtitle : "")
                 .toolbar { toolbar }
-                .inspector(isPresented: Binding(get: { inspector && session.phase == .ready }, set: { inspector = $0 })) {
+                .inspector(isPresented: Binding(get: { inspector && session.phase != .start && session.tool == nil }, set: { if session.phase != .start, session.tool == nil { inspector = $0 } })) {
                     InspectorView(session: session, highlight: $highlight).inspectorColumnWidth(min: 230, ideal: 270, max: 420)
                 }
         }
@@ -63,6 +71,8 @@ struct WorkspaceView: View {
         .quickLookPreview($session.previewURL, in: session.previewURL == nil ? [] : session.real.prefix(100).map(\.url))
         .sheet(item: $session.sheet) { sheet in
             switch sheet {
+            case .device: DevicePicker(session: session)
+            case .cloud: CloudSheet(session: session)
             case .search: SearchSheet(session: session)
             case .dates: DatesSheet(session: session)
             }
@@ -75,6 +85,7 @@ struct WorkspaceView: View {
         .onChange(of: logical) { session.recompute() }
         .onChange(of: free) { session.recompute() }
         .onChange(of: unknown) { session.recompute() }
+        .onChange(of: DeletionQueue.shared.review.isEmpty) { if DeletionQueue.shared.review.isEmpty, session.tool == .queue { session.tool = nil } }
         .onChange(of: session.phase) { highlight = nil; dismissedNotice = false }
         .onAppear {
             Router.shared.add(session)
@@ -84,18 +95,19 @@ struct WorkspaceView: View {
     }
 
     private var subtitle: String {
-        guard let tree = session.tree, session.phase == .ready else { return "" }
-        return "\(Format.size(tree.used(logical))) · \(Format.count(tree.roots.reduce(0) { $0 + $1.items }, "item"))" + (tree.imported ? " · Report" : "")
+        guard let tree = session.tree else { return "" }
+        let _ = session.revision
+        return "\(Format.size(tree.used(tree.useLogical))) · \(Format.count(tree.roots.reduce(0) { $0 + $1.items }, "item"))" + (tree.imported ? " · " + String(localized: "Report") : "")
     }
 
     @ViewBuilder private var detail: some View {
         switch session.phase {
         case .start:
             if session.activity == nil { StartView(session: session) } else { ActivityCard(session: session) }
-        case .scanning: ScanView(session: session)
-        case .ready:
+        // One view for both, so open folders and the scroll position stay when the scan is done.
+        case .scanning, .ready:
             VStack(spacing: 0) {
-                notice
+                if session.phase == .scanning { ScanBar(session: session) } else { notice }
                 results.frame(maxWidth: .infinity, maxHeight: .infinity)
                 PathBar(session: session)
             }
@@ -112,7 +124,8 @@ struct WorkspaceView: View {
         case .search: session.results != nil
         case .duplicates: session.duplicates != nil
         case .permissions: session.findings != nil
-        case .changes, .age: false
+        case .unused: session.unused != nil
+        case .changes, .compare: false
         }
     }
 
@@ -124,6 +137,7 @@ struct WorkspaceView: View {
 
     private var graph: some View {
         GraphView(session: session, options: GraphOptions(style: style, layout: layout, look: preset.look, frames: frames, labels: labels, dark: scheme == .dark), highlight: highlight)
+            .onDisappear { session.hover = nil }
             .clipShape(.rect(cornerRadius: 10))
             .padding(10)
             .overlay(alignment: .topLeading) {
@@ -136,17 +150,27 @@ struct WorkspaceView: View {
 
     @ViewBuilder private var notice: some View {
         if let tree = session.tree, !dismissedNotice {
-            if tree.incomplete {
-                NoticeBar(icon: "exclamationmark.triangle.fill", text: "This scan was stopped early, so sizes are too low.", action: tree.imported ? nil : ("Scan Again", { session.rescan() })) { dismissedNotice = true }
+            if tree.isRemote, !tree.isDevice {
+                NoticeBar(icon: "cloud", text: tree.incomplete
+                    ? String(localized: "Some folders on the server couldn’t be read. Totals are incomplete.")
+                    : String(localized: "Read-only scan of a server. Earlier versions of files and deleted files can use more space there.")) { dismissedNotice = true }
+            } else if session.isCloudFolder {
+                NoticeBar(icon: "icloud", text: String(localized: "This is a cloud folder, so files that are only in the cloud count with their full size.")) { dismissedNotice = true }
+            } else if tree.isRemote {
+                NoticeBar(icon: "cable.connector", text: tree.incomplete
+                    ? String(localized: "Some device items couldn’t be read. Totals are incomplete.")
+                    : String(localized: "Read-only MTP scan. Sizes are file lengths reported by the device.")) { dismissedNotice = true }
+            } else if tree.incomplete {
+                NoticeBar(icon: "exclamationmark.triangle.fill", text: String(localized: "This scan was stopped early, so sizes are too low."), action: tree.imported ? nil : (String(localized: "Scan Again"), { session.rescan() })) { dismissedNotice = true }
             } else if tree.unreadable > 0, !tree.imported, !DiskAccess.isGranted {
-                NoticeBar(icon: "lock.fill", text: "\(Format.count(tree.unreadable, "item")) couldn’t be read. Give MacDirStat Full Disk Access to include them.",
-                          action: ("Open Settings…", { DiskAccess.openSettings() })) { dismissedNotice = true }
+                NoticeBar(icon: "lock.fill", text: String(localized: "\(Format.count(tree.unreadable, "item")) couldn’t be read. Give MacDirStat Full Disk Access to include them."),
+                          action: (String(localized: "Open Settings…"), { DiskAccess.openSettings() })) { dismissedNotice = true }
             }
         }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        if session.phase == .ready {
+        if session.phase != .start {
             ToolbarItemGroup {
                 Button("Zoom Out", systemImage: "minus.magnifyingglass") { session.zoomOut() }.disabled(session.zoom == nil).help("Zoom out in the graph")
                 Button("Zoom In", systemImage: "plus.magnifyingglass") { session.zoomIn() }.disabled(session.selection.isEmpty).help("Zoom in on the selection")
@@ -159,9 +183,10 @@ struct WorkspaceView: View {
             ToolbarItemGroup {
                 Button("Refresh", systemImage: "arrow.clockwise") {
                     if session.selection.isEmpty { session.rescan() } else { session.refresh(session.real) }
-                }.disabled(!session.canChange).help(session.selection.isEmpty ? "Scan again" : "Scan the selected folders again")
-                Button("Show in Finder", systemImage: "finder") { session.reveal() }.disabled(session.real.isEmpty || !session.canChange).help("Show in Finder")
+                }.disabled(session.selection.isEmpty ? !session.canRescan : !session.canChange).help(session.selection.isEmpty ? String(localized: "Scan again") : String(localized: "Scan the selected folders again"))
+                Button("Show in Finder", systemImage: "finder") { session.reveal() }.disabled(session.real.isEmpty || !session.canOpen).help("Show in Finder")
                 Button("Move to Trash", systemImage: "trash") { session.trash() }.disabled(session.removable.isEmpty).help("Move the selection to the Trash")
+                Button("Add to Deletion Queue", systemImage: "text.badge.plus") { session.addToQueue() }.disabled(session.removable.isEmpty).help("Add to the deletion queue, to delete later")
             }
             ToolbarSpacer(.fixed)
             ToolbarItem {
@@ -171,11 +196,11 @@ struct WorkspaceView: View {
     }
 }
 
-// The search field only makes sense with a finished scan.
+// A search during a scan starts when the scan is done.
 private struct SearchField: ViewModifier {
     @Bindable var session: Session
     func body(content: Content) -> some View {
-        if session.phase == .ready {
+        if session.phase != .start {
             content.searchable(text: $session.searchText, placement: .toolbar, prompt: "Search this scan")
                 .onSubmit(of: .search) {
                     var query = session.query
@@ -196,13 +221,13 @@ struct GraphMenu: View {
     @AppStorage("graphFrames") private var frames = false
 
     var body: some View {
-        Picker("Graph", selection: $style) { ForEach(GraphStyle.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.inline)
-        Picker("Treemap Layout", selection: $layout) { ForEach(TreemapStyle.allCases) { Text($0.rawValue).tag($0) } }.disabled(style != .treemap)
-        Picker("Appearance", selection: $preset) { ForEach(GraphPreset.allCases) { Text($0.rawValue).tag($0) } }
+        Picker("Graph", selection: $style) { ForEach(GraphStyle.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }.pickerStyle(.inline)
+        Picker("Treemap Layout", selection: $layout) { ForEach(TreemapStyle.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }.disabled(style != .treemap)
+        Picker("Appearance", selection: $preset) { ForEach(GraphPreset.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }
         Toggle("Show Labels", isOn: $labels).disabled(style != .treemap)
         Toggle("Show Folder Frames", isOn: $frames).disabled(style != .treemap)
         Divider()
-        Picker("Position", selection: $position) { ForEach(GraphPosition.allCases) { Text($0.rawValue).tag($0) } }
+        Picker("Position", selection: $position) { ForEach(GraphPosition.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }
     }
 }
 
@@ -211,32 +236,53 @@ struct Sidebar: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(Updates.self) private var updates
     @State private var recents = Recents.load()
+    private var selected: String { session.tool?.rawValue ?? (session.phase != .start ? session.pane.rawValue : "start") }
 
     var body: some View {
-        List(selection: Binding<String?>(get: { session.phase == .ready ? session.pane.rawValue : "start" }, set: { value in
-            guard let value, session.phase == .ready, session.activity == nil else { return }
-            if value == "start" { session.close() } else if let pane = Pane(rawValue: value) { session.pane = pane }
+        List(selection: Binding<String?>(get: { session.highlighted }, set: { value in
+            guard let value else { return }
+            // Only the files are available while a scan runs.
+            let tool = Session.Tool(rawValue: value)
+            guard session.phase != .scanning || tool != nil || value == Pane.files.rawValue else { return }
+            session.tool = tool
+            guard session.phase != .start else { return session.highlighted = selected }
+            if value == "start" { if session.activity == nil { session.close() } } else if let pane = Pane(rawValue: value) { session.pane = pane }
+            session.highlighted = selected
         })) {
             Label("New Scan", systemImage: "plus.circle").tag("start")
-            if session.phase == .ready {
+                .opacity(session.phase == .scanning ? 0.4 : 1).selectionDisabled(session.phase == .scanning)
+            if session.phase != .start {
                 Section("Results") {
                     ForEach([Pane.files, .largest, .search]) { row($0) }
                 }
                 Section("Tools") {
-                    ForEach([Pane.duplicates, .permissions, .age, .changes]) { row($0) }
+                    ForEach([Pane.duplicates, .unused, .compare, .permissions, .changes]) { row($0) }
                 }
-            } else if !recents.isEmpty {
+            }
+            Section("Clean Up") {
+                Label("App Leftovers", systemImage: "puzzlepiece.extension").tag("leftovers")
+                if !DeletionQueue.shared.review.isEmpty {
+                    Label("Deletion Queue", systemImage: "trash").badge(DeletionQueue.shared.review.count).tag("queue")
+                }
+            }
+            if session.phase == .start, !recents.isEmpty {
                 Section("Recent Scans") {
                     ForEach(recents, id: \.self) { paths in
                         Button { session.scan(paths) } label: {
                             Label(paths.map(Self.name).joined(separator: ", "), systemImage: paths.count == 1 && Volumes.space(paths[0]) != nil ? "internaldrive" : "folder").lineLimit(1)
                         }
-                        .buttonStyle(.plain).disabled(session.phase == .scanning).help(paths.joined(separator: "\n"))
+                        .buttonStyle(.plain).help(paths.joined(separator: "\n"))
                     }
                 }
             }
         }
         .listStyle(.sidebar)
+        .onChange(of: selected) {
+            Task {
+                try? await Task.sleep(for: .milliseconds(100))
+                session.highlighted = selected
+            }
+        }
         .onChange(of: session.phase) { recents = Recents.load() }
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
@@ -252,7 +298,9 @@ struct Sidebar: View {
     static func name(_ path: String) -> String { FileManager.default.displayName(atPath: path) }
 
     private func row(_ pane: Pane) -> some View {
-        Label(pane.rawValue, systemImage: pane.icon).badge(badge(pane)).tag(pane.rawValue)
+        Label(LocalizedStringKey(pane.rawValue), systemImage: pane.icon).badge(badge(pane)).tag(pane.rawValue)
+            .opacity(session.phase == .scanning && pane != .files ? 0.4 : 1)
+            .selectionDisabled(session.phase == .scanning && pane != .files)
     }
 
     private func badge(_ pane: Pane) -> Int {
@@ -260,6 +308,7 @@ struct Sidebar: View {
         case .duplicates: session.duplicates?.count ?? 0
         case .search: session.results?.count ?? 0
         case .permissions: session.findings?.count ?? 0
+        case .unused: session.unused?.count ?? 0
         default: 0
         }
     }
@@ -274,23 +323,35 @@ struct SplitPane<First: View, Second: View>: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let total = max(1, vertical ? geometry.size.height : geometry.size.width)
-            let least = min(vertical ? 130 : 220, total / 2)
-            let size = min(max(total * fraction, least), total - least)
+            let sizing = SplitSizing(vertical: vertical, length: vertical ? geometry.size.height : geometry.size.width)
+            let size = sizing.first(fraction)
             let layout = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
             layout {
                 first.frame(width: vertical ? nil : size, height: vertical ? size : nil)
-                Divider().overlay {
-                    Color.clear.contentShape(.rect)
-                        .frame(width: vertical ? nil : 9, height: vertical ? 9 : nil)
-                        .pointerStyle(vertical ? .rowResize : .columnResize)
-                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("split")).onChanged {
-                            fraction = min(max((vertical ? $0.location.y : $0.location.x), least), total - least) / total
-                        })
-                        .accessibilityElement().accessibilityLabel("Divider").accessibilityValue(fraction.formatted(.percent.precision(.fractionLength(0))))
-                        .accessibilityAdjustableAction { fraction = min(max(fraction + ($0 == .increment ? 0.05 : -0.05), least / total), 1 - least / total) }
-                }.zIndex(1)
-                second.frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack {
+                    Rectangle().fill(Color(nsColor: .separatorColor))
+                        .frame(width: vertical ? nil : 1, height: vertical ? 1 : nil)
+                    if vertical {
+                        Capsule().fill(.secondary).frame(width: 38, height: 4)
+                    }
+                }
+                .frame(width: vertical ? nil : sizing.handle, height: vertical ? sizing.handle : nil)
+                .contentShape(.rect)
+                .pointerStyle(vertical ? .rowResize : .columnResize)
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("split")).onChanged {
+                    let center = vertical ? $0.location.y : $0.location.x
+                    fraction = sizing.fraction(at: center - sizing.handle / 2)
+                })
+                .accessibilityElement().accessibilityLabel("Divider")
+                .accessibilityValue(fraction.formatted(.percent.precision(.fractionLength(0))))
+                .accessibilityAdjustableAction {
+                    fraction = sizing.fraction(at: size + ($0 == .increment ? 1 : -1) * max(24, sizing.available * 0.05))
+                }
+                if size < sizing.available {
+                    second.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(width: vertical ? nil : sizing.available - size, height: vertical ? sizing.available - size : nil)
+                        .clipped()
+                }
             }.coordinateSpace(.named("split"))
         }
     }
@@ -364,7 +425,10 @@ struct ActivityCard: View {
         if let activity = session.activity {
             HStack(spacing: 14) {
                 if let fraction = activity.fraction { ProgressView(value: fraction).frame(width: 160) } else { ProgressView().controlSize(.small) }
-                Text(activity.title + "…")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(activity.title + "…").lineLimit(1).truncationMode(.middle)
+                    if let detail = activity.detail { Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                }
                 if let progress = activity.progress { Button("Cancel") { progress.cancel() }.keyboardShortcut(.cancelAction) }
             }.padding(.horizontal, 18).padding(.vertical, 12).floatingControls(24)
         }

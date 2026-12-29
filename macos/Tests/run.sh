@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 mkdir -p .build
 tmp="$(cd "$(mktemp -d "$PWD/.build/EngineChecks.XXXXXX")" && pwd)"
 trap 'chmod -R u+rwx "$tmp"; rm -rf "$tmp"' EXIT
-xcrun swiftc -swift-version 5 -enable-bare-slash-regex -O -module-cache-path .build/ModuleCache \
-    Sources/{Model,Scanner,TreemapLayout,Graph,Analysis,Reports,Cleanup}.swift Tests/EngineChecks.swift -o "$tmp/EngineChecks"
+/bin/bash mtp.sh
+xcrun swiftc -import-objc-header .build/mtp/libmtp.h -L .build/mtp -lmtp -lusb-1.0 -liconv -framework IOKit -framework Security \
+    -swift-version 5 -enable-bare-slash-regex -O -whole-module-optimization -module-cache-path .build/ModuleCache \
+    Sources/{Model,MTP,SplitSizing,Scanner,TreemapLayout,Graph,Analysis,Reports,Cleanup,Localization,Deletion,History,Leftovers,Reclaim,Cloud,Disks}.swift Tests/EngineChecks.swift -o "$tmp/EngineChecks"
 "$tmp/EngineChecks" "$tmp" "$@"

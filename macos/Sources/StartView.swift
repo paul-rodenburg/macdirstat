@@ -19,7 +19,7 @@ struct Location: Identifiable {
     @MainActor static func folders() -> [Location] {
         let home = NSHomeDirectory()
         return [home, home + "/Downloads", home + "/Documents", home + "/Library", "/Applications"].filter(Cleanup.exists).map {
-            Location(path: $0, name: $0 == home ? "Home" : FileManager.default.displayName(atPath: $0), icon: NSWorkspace.shared.icon(forFile: $0))
+            Location(path: $0, name: $0 == home ? String(localized: "Home") : FileManager.default.displayName(atPath: $0), icon: NSWorkspace.shared.icon(forFile: $0))
         }
     }
 }
@@ -28,6 +28,7 @@ struct StartView: View {
     let session: Session
     @State private var volumes = Location.volumes()
     @State private var folders = Location.folders()
+    @State private var cloud = CloudSection.folders
     @State private var chosen: Set<String> = []
     @State private var added: [Location] = []
     private let mounts = NSWorkspace.shared.notificationCenter
@@ -39,13 +40,24 @@ struct StartView: View {
                     Text("What’s using your storage?").font(.largeTitle.bold())
                     Text("Choose disks or folders to scan. You can also drop a folder here.").foregroundStyle(.secondary)
                 }
-                section("Disks", volumes)
-                section("Folders", folders + added)
+                section(String(localized: "Disks"), volumes)
+                section(String(localized: "Folders"), folders + added)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Cloud Storage").font(.headline).padding(.leading, 6)
+                    VStack(spacing: 0) {
+                        ForEach(cloud) { item in
+                            row(item)
+                            Divider().padding(.leading, 82)
+                        }
+                        CloudSection(session: session)
+                    }.background(.quinary, in: .rect(cornerRadius: 16))
+                }
+                Button("Scan MTP Device…", systemImage: "cable.connector") { session.sheet = .device }
                 HStack(spacing: 12) {
                     Button("Choose Folder…", action: choose)
                     Button("Open Report…") { session.chooseReport() }
                     Spacer()
-                    Button(chosen.count > 1 ? "Scan \(chosen.count) Locations" : "Scan") { start() }
+                    Button(chosen.count > 1 ? String(localized: "Scan \(chosen.count) Locations") : String(localized: "Scan")) { start() }
                         .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction).disabled(chosen.isEmpty)
                 }.controlSize(.large)
                 if !DiskAccess.isGranted {
@@ -63,7 +75,7 @@ struct StartView: View {
         .onReceive(mounts.publisher(for: NSWorkspace.didMountNotification)) { _ in volumes = Location.volumes() }
         .onReceive(mounts.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
             volumes = Location.volumes()
-            chosen.formIntersection((volumes + folders + added).map(\.path))
+            chosen.formIntersection((volumes + folders + added + cloud).map(\.path))
         }
     }
 
@@ -73,18 +85,22 @@ struct StartView: View {
             VStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     if index > 0 { Divider().padding(.leading, 82) }
-                    LocationRow(item: item, chosen: Binding(get: { chosen.contains(item.path) }, set: { if $0 { chosen.insert(item.path) } else { chosen.remove(item.path) } })) {
-                        session.scan([item.path])
-                    }
+                    row(item)
                 }
             }
             .background(.quinary, in: .rect(cornerRadius: 16))
         }
     }
 
+    private func row(_ item: Location) -> some View {
+        LocationRow(item: item, chosen: Binding(get: { chosen.contains(item.path) }, set: { if $0 { chosen.insert(item.path) } else { chosen.remove(item.path) } })) {
+            session.scan([item.path])
+        }
+    }
+
     private func start() {
         // Keep the order of the list.
-        session.scan((volumes + folders + added).map(\.path).filter(chosen.contains))
+        session.scan((volumes + folders + added + cloud).map(\.path).filter(chosen.contains))
     }
 
     private func choose() {
@@ -93,11 +109,11 @@ struct StartView: View {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.showsHiddenFiles = true
-        panel.prompt = "Add"
+        panel.prompt = String(localized: "Add")
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
             let path = url.path
-            if !(volumes + folders + added).contains(where: { $0.path == path }) {
+            if !(volumes + folders + added + cloud).contains(where: { $0.path == path }) {
                 added.append(Location(path: path, name: FileManager.default.displayName(atPath: path), icon: NSWorkspace.shared.icon(forFile: path)))
             }
         }
@@ -139,41 +155,80 @@ private struct LocationRow: View {
     }
 }
 
-struct ScanView: View {
+// Shows the progress above the files while a scan runs.
+struct ScanBar: View {
     let session: Session
 
     var body: some View {
+        let _ = session.revision
         let progress = session.progress
-        VStack(spacing: 20) {
-            VStack(spacing: 4) {
-                Text(Format.size(progress.bytes)).font(.system(size: 44, weight: .semibold, design: .rounded)).monospacedDigit().contentTransition(.numericText())
-                Text("\(Format.count(progress.files, "file")) in \(Format.count(progress.folders, "folder"))").foregroundStyle(.secondary).monospacedDigit()
+        let fraction = session.tree.flatMap { session.progress($0.root) } ?? 0
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(session.paused ? String(localized: "Paused") : String(localized: "Scanning")).fontWeight(.semibold)
+                    Text(fraction, format: .percent.precision(.fractionLength(0))).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text("\(Format.count(progress.files, "file")) in \(Format.count(progress.folders, "folder"))").foregroundStyle(.secondary).lineLimit(1)
+                }.monospacedDigit()
+                ProgressView(value: fraction).tint(session.paused ? .secondary : .accentColor).animation(.smooth, value: fraction)
+                    .accessibilityLabel("Scan progress")
+                Text(progress.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
-            if let expected = session.expected, expected > 0 {
-                ProgressView(value: min(1, Double(progress.bytes) / Double(expected)))
-            } else { ProgressView().progressViewStyle(.linear) }
-            Text(session.paused ? "Paused" : progress.path).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            let branches = progress.branches.filter { $0.bytes > 0 }.sorted { $0.bytes > $1.bytes }.prefix(7)
-            if let largest = branches.first?.bytes {
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
-                    ForEach(Array(branches)) { branch in
-                        GridRow {
-                            Text(branch.name).lineLimit(1).truncationMode(.middle).frame(width: 150, alignment: .leading)
-                            GeometryReader { box in
-                                Capsule().fill(branch.pending > 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                                    .frame(width: max(6, box.size.width * Double(branch.bytes) / Double(largest)))
-                            }.frame(height: 8)
-                            Text(Format.size(branch.bytes)).monospacedDigit().foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+            HStack(spacing: 8) {
+                Button(session.paused ? String(localized: "Resume") : String(localized: "Pause"), systemImage: session.paused ? "play.fill" : "pause.fill") { session.pause() }
+                    .help(session.paused ? "Resume" : "Pause")
+                Button("Stop and Show Results", systemImage: "stop.fill") { session.stop() }.help("Stop and keep what was found")
+                Button("Cancel", systemImage: "xmark") { session.discard() }.keyboardShortcut(.cancelAction).help("Cancel the scan")
+            }.labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 11)
+        .background(.quinary, in: .rect(cornerRadius: 16))
+        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
+    }
+}
+
+struct DevicePicker: View {
+    let session: Session
+    @Environment(\.dismiss) private var dismiss
+    @State private var devices: [MTPDevice] = []
+    @State private var searching = true
+    @State private var error: String?
+    @State private var request = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("MTP Devices", systemImage: "cable.connector").font(.title2.bold())
+            Text("Connect your device by USB, unlock it and choose File Transfer. Scans are read-only and use file sizes.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if searching {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if devices.isEmpty {
+                Text(error ?? String(localized: "No MTP devices found."))
+            } else {
+                ScrollView {
+                    ForEach(devices) { device in
+                        HStack {
+                            Text(device.name).lineLimit(2)
+                            Spacer()
+                            Button("Scan") { dismiss(); session.scan(device) }
                         }
                     }
-                }.animation(.smooth, value: branches.map(\.bytes))
+                }.frame(height: min(200, CGFloat(devices.count) * 50))
             }
-            HStack(spacing: 12) {
-                Button("Cancel", role: .cancel) { session.discard() }.keyboardShortcut(.cancelAction)
-                Button(session.paused ? "Resume" : "Pause") { session.pause() }
-                Button("Stop and Show Results") { session.stop() }
-            }.controlSize(.large).padding(.top, 4)
+            HStack {
+                Button("Refresh") { request += 1 }.disabled(searching)
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
         }
-        .padding(32).frame(width: 540).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24).frame(width: 440)
+        .task(id: request) {
+            searching = true
+            error = nil
+            do { devices = try await Task.detached { try MTPDevice.discover() }.value }
+            catch { devices = []; self.error = error.localizedDescription }
+            searching = false
+        }
     }
 }

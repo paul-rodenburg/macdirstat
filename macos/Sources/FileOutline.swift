@@ -5,7 +5,15 @@ import UniformTypeIdentifiers
 @MainActor
 enum Icons {
     private static var cache = [String: NSImage]()
+    static func image(path: String, folder: Bool) -> NSImage {
+        let node = Node(path, folder ? .folder : .file)
+        return image(node)
+    }
+
     static func image(_ node: Node) -> NSImage {
+        if node.kind == .volume, node.name.contains("://") {
+            return NSImage(systemSymbolName: node.name.hasPrefix("mtp://") ? "cable.connector" : "cloud", accessibilityDescription: nil)!
+        }
         let suffix = Node.fileExtension(node.name)
         let key: String
         switch node.kind {
@@ -23,7 +31,7 @@ enum Icons {
         case .computer: image = NSImage(systemSymbolName: "macbook", accessibilityDescription: nil)!
         case .free: image = NSImage(systemSymbolName: "circle.dashed", accessibilityDescription: nil)!
         case .unknown: image = NSImage(systemSymbolName: "questionmark.circle", accessibilityDescription: nil)!
-        case .folder where suffix == "app": image = NSWorkspace.shared.icon(forFile: node.path)
+        case .folder where suffix == "app" && node.path.hasPrefix("/"): image = NSWorkspace.shared.icon(forFile: node.path)
         case .folder:
             let type = suffix.isEmpty ? nil : UTType(filenameExtension: suffix, conformingTo: .package)
             image = NSWorkspace.shared.icon(for: type.flatMap { $0.isDynamic ? nil : $0 } ?? .folder)
@@ -37,7 +45,7 @@ enum Icons {
 
 enum Column: String, CaseIterable {
     case name = "Name", share = "Share", percent = "%", physical = "Size on Disk", logical = "File Size", items = "Items", files = "Files"
-    case folders = "Folders", modified = "Last Change", owner = "Owner", permissions = "Permissions", finding = "Finding", path = "Location"
+    case folders = "Folders", modified = "Last Change", owner = "Owner", permissions = "Permissions", finding = "Finding", path = "Location", opened = "Last Used"
 
     var width: CGFloat {
         switch self {
@@ -46,14 +54,73 @@ enum Column: String, CaseIterable {
         case .percent: 58
         case .physical, .logical: 86
         case .items, .files, .folders: 66
-        case .modified: 160
+        case .modified, .opened: 160
         case .owner: 90
         case .permissions: 96
         case .finding: 190
         case .path: 340
         }
     }
+    // Appears when the pointer rests on the title of the column.
+    var help: String {
+        switch self {
+        case .name: String(localized: "The name of the file or folder.")
+        case .share, .percent: String(localized: "How much of the folder above it this item takes up.")
+        case .physical: String(localized: "The space this really takes up on the disk. It differs from the file size because disks store files in fixed blocks, and because compressed files, shared copies and files that are only in the cloud use less space.")
+        case .logical: String(localized: "How much data the file contains. This is about what you send or copy to another disk, not what you get back when you delete it.")
+        case .items: String(localized: "The number of files and folders inside this folder, including everything in its subfolders.")
+        case .files: String(localized: "The number of files inside this folder, including those in its subfolders.")
+        case .folders: String(localized: "The number of folders inside this folder, including those in its subfolders.")
+        case .modified: String(localized: "When the contents of the file last changed. For a folder, this is when something directly inside it was added, removed or renamed.")
+        case .owner: String(localized: "The user account that this item belongs to.")
+        case .permissions: String(localized: "Who may read (r), change (w) or open (x) this item: first the owner, then the group, then everyone else.")
+        case .finding: String(localized: "Why the permissions of this item need attention.")
+        case .path: String(localized: "The folder that contains this item.")
+        case .opened: String(localized: "When someone last opened or changed this file, as far as macOS knows.")
+        }
+    }
     var trailing: Bool { [.percent, .physical, .logical, .items, .files, .folders].contains(self) }
+}
+
+// SwiftUI tables can’t explain their columns, so this gives the texts to the table that it lies behind.
+struct ColumnHelp: NSViewRepresentable {
+    let texts: [String]
+
+    func makeNSView(context: Context) -> Finder { Finder() }
+    func updateNSView(_ view: Finder, context: Context) {
+        view.texts = texts
+        view.apply()
+    }
+
+    final class Finder: NSView {
+        var texts = [String]()
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        // The table can be added a moment after this view.
+        func apply(tries: Int = 10) {
+            guard window != nil, tries > 0 else { return }
+            var parent = superview
+            while let current = parent {
+                if let table = table(current) {
+                    for (column, text) in zip(table.tableColumns, texts) { column.headerToolTip = text }
+                    return
+                }
+                parent = current.superview
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.apply(tries: tries - 1) }
+        }
+
+        // Tables have as many columns as there are texts. The sidebar is a table too.
+        private func table(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table.numberOfColumns == texts.count ? table : nil }
+            for child in view.subviews { if let found = table(child) { return found } }
+            return nil
+        }
+    }
 }
 
 struct FileOutline: NSViewRepresentable {
@@ -66,6 +133,8 @@ struct FileOutline: NSViewRepresentable {
     // These trigger updates.
     let revision: Int
     let selection: [Node]
+    let marks: Int
+    let language: String
 
     init(session: Session, content: Content, pane: Pane) {
         self.session = session
@@ -73,11 +142,14 @@ struct FileOutline: NSViewRepresentable {
         self.pane = pane
         revision = session.revision
         selection = session.selection
+        marks = DeletionQueue.shared.revision
+        language = Localization.shared.state.code
     }
 
     private var columns: (all: [Column], hidden: Set<Column>) {
         switch content {
         case .tree: ([.name, .share, .percent, .physical, .logical, .items, .files, .folders, .modified, .owner, .permissions], [.files, .folders, .owner, .permissions])
+        case .list where pane == .unused: ([.name, .physical, .opened, .modified, .path], [.modified])
         case .list where pane == .permissions: ([.name, .finding, .permissions, .owner, .physical, .modified, .path], [.modified])
         case .list: ([.name, .physical, .logical, .modified, .owner, .permissions, .path], [.owner, .permissions])
         case .groups: ([.name, .physical, .logical, .modified, .owner, .path], [.owner])
@@ -91,9 +163,12 @@ struct FileOutline: NSViewRepresentable {
         outline.session = session
         let (all, hidden) = columns
         for column in all {
+            if session.tree?.isRemote == true, [.physical, .owner, .permissions].contains(column) { continue }
             let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.rawValue))
-            item.title = column.rawValue
-            item.width = column.width
+            item.title = Localization.text(column.rawValue)
+            item.headerToolTip = column.help
+            // Titles are longer in some languages.
+            item.width = max(column.width, item.headerCell.cellSize.width + 14)
             item.minWidth = column == .name ? 160 : 44
             item.isHidden = hidden.contains(column)
             item.headerCell.alignment = column.trailing ? .right : .left
@@ -102,7 +177,7 @@ struct FileOutline: NSViewRepresentable {
         }
         outline.outlineTableColumn = outline.tableColumns[0]
         outline.autoresizesOutlineColumn = false
-        outline.autosaveName = "Columns " + pane.rawValue
+        outline.autosaveName = (session.tree?.isRemote == true ? "Remote Columns " : "Columns ") + pane.rawValue
         outline.autosaveTableColumns = true
         outline.style = .inset
         outline.rowSizeStyle = .custom
@@ -111,7 +186,7 @@ struct FileOutline: NSViewRepresentable {
         outline.allowsMultipleSelection = true
         outline.columnAutoresizingStyle = .noColumnAutoresizing
         outline.setDraggingSourceOperationMask([.copy, .link], forLocal: false)
-        outline.setAccessibilityLabel(pane.rawValue)
+        outline.setAccessibilityLabel(Localization.text(pane.rawValue))
         context.coordinator.outline = outline
         outline.dataSource = context.coordinator
         outline.delegate = context.coordinator
@@ -135,7 +210,7 @@ struct FileOutline: NSViewRepresentable {
         return scroll
     }
 
-    func updateNSView(_ view: NSScrollView, context: Context) { context.coordinator.update(content, revision, selection) }
+    func updateNSView(_ view: NSScrollView, context: Context) { context.coordinator.update(content, revision, selection, marks, language) }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: Coordinator) { coordinator.clear() }
 
@@ -153,11 +228,16 @@ struct FileOutline: NSViewRepresentable {
         var headerMenu: NSMenu?
         private var roots = [AnyObject]()
         private var revision = -1
+        private var marks = 0
+        private var language = Localization.shared.state.code
         private var shown: Node?
         private var sorted = [ObjectIdentifier: [AnyObject]]()
         private var expanded = Set<String>()
         private var updating = false
         private var isTree = false
+        // Folders whose contents can still change, because the scan is running.
+        private var growing = Set<ObjectIdentifier>()
+        private var chosen = Set<ObjectIdentifier>()
 
         init(_ session: Session) { self.session = session }
 
@@ -169,12 +249,25 @@ struct FileOutline: NSViewRepresentable {
             outline?.reloadData()
         }
 
-        func update(_ content: Content, _ revision: Int, _ selection: [Node]) {
+        func update(_ content: Content, _ revision: Int, _ selection: [Node], _ marks: Int, _ language: String) {
             guard let outline else { return }
+            if self.language != language {
+                self.language = language
+                for column in outline.tableColumns {
+                    column.title = Localization.text(column.identifier.rawValue)
+                    column.headerToolTip = Column(rawValue: column.identifier.rawValue)?.help
+                }
+                self.revision = -1
+            } else if self.marks != marks, self.revision == revision {
+                let rows = outline.rows(in: outline.visibleRect)
+                outline.reloadData(forRowIndexes: IndexSet(integersIn: rows.location..<rows.location + rows.length), columnIndexes: IndexSet(integersIn: 0..<outline.numberOfColumns))
+            }
+            self.marks = marks
             updating = true
             defer { updating = false }
             if self.revision != revision {
                 self.revision = revision
+                let same = if case .tree(let root) = content { shown === root } else { false }
                 switch content {
                 case .tree(let root):
                     isTree = true
@@ -184,18 +277,25 @@ struct FileOutline: NSViewRepresentable {
                 case .list(let nodes): roots = nodes
                 case .groups(let groups): roots = groups
                 }
-                sorted = [:]
+                if same, session.phase == .scanning { for id in growing { sorted[id] = nil } } else { sorted = [:] }
+                sorted[ObjectIdentifier(self)] = nil
+                growing = []
                 outline.reloadData()
-                if isTree { restore(roots[0] as! Node) }
+                // Rows stay open while the same folders fill up.
+                if isTree, let root = roots[0] as? Node, !same || session.phase != .scanning || !outline.isItemExpanded(root) { restore(root) }
                 // Show the files of each group, unless expanding them would take long.
                 if case .groups(let groups) = content, groups.count <= 1000 { groups.forEach { outline.expandItem($0) } }
             }
             let current = Set(outline.selectedRowIndexes.compactMap { (outline.item(atRow: $0) as? Node).map(ObjectIdentifier.init) })
-            if current != Set(selection.map(ObjectIdentifier.init)) {
-                if isTree { for node in selection.prefix(50) { reveal(node) } }
+            let wanted = Set(selection.map(ObjectIdentifier.init))
+            // A row that only moved because the list changed shouldn’t scroll into view.
+            let scrolls = chosen != wanted
+            chosen = wanted
+            if current != wanted {
+                if isTree, scrolls { for node in selection.prefix(50) { reveal(node) } }
                 let rows = IndexSet(selection.prefix(5000).map { outline.row(forItem: $0) }.filter { $0 >= 0 })
                 outline.selectRowIndexes(rows, byExtendingSelection: false)
-                if let row = rows.first { outline.scrollRowToVisible(row) }
+                if scrolls, let row = rows.first { outline.scrollRowToVisible(row) }
             }
         }
 
@@ -227,6 +327,7 @@ struct FileOutline: NSViewRepresentable {
             default: []
             }
             let list = sort(source)
+            if let node = item as? Node, session.tree?.progress(node) != nil { growing.insert(id) }
             sorted[id] = list
             return list
         }
@@ -252,6 +353,7 @@ struct FileOutline: NSViewRepresentable {
             case .files: return order({ Int($0.files) }, { $0.files.count })
             case .folders: return order({ Int($0.folders) }, { _ in 0 })
             case .modified: return order({ $0.modified }, { $0.files[0].modified })
+            case .opened: return order({ session.used[ObjectIdentifier($0)] ?? 0 }, { _ in 0 })
             case .owner: return order({ Owners.name($0.owner) }, { _ in "" })
             case .permissions: return order({ $0.mode }, { _ in 0 })
             case .finding: return order({ Permissions.reason($0) ?? "" }, { _ in "" })
@@ -275,7 +377,7 @@ struct FileOutline: NSViewRepresentable {
         }
 
         func outlineView(_ view: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
-            guard let node = item as? Node, node.isReal, session.tree?.imported == false else { return nil }
+            guard let node = item as? Node, node.isReal, session.tree?.isLocal == true else { return nil }
             return node.url as NSURL
         }
 
@@ -288,7 +390,7 @@ struct FileOutline: NSViewRepresentable {
                 let cell = view.makeView(withIdentifier: column.identifier, owner: nil) as? BarCell ?? BarCell()
                 cell.identifier = column.identifier
                 cell.fraction = node.map(share) ?? 0
-                cell.muted = node?.isReal == false
+                cell.muted = node.map { !$0.isReal || session.progress($0) != nil } ?? false
                 return cell
             }
             let cell = view.makeView(withIdentifier: column.identifier, owner: nil) as? TextCell ?? TextCell(kind)
@@ -297,21 +399,25 @@ struct FileOutline: NSViewRepresentable {
             var text = ""
             var secondary = kind != .name && kind != .physical
             if let node {
+                let progress = session.progress(node)
+                if kind == .physical, progress != nil { secondary = true }
                 switch kind {
                 case .name:
                     text = node.displayName
                     cell.imageView?.image = Icons.image(node)
                     secondary = !node.isReal || node.flags.contains(.hidden)
                     cell.badge(node)
-                case .percent: text = share(node).formatted(.percent.precision(.fractionLength(1)))
+                    cell.progress.value = progress
+                case .percent: text = share(node).formatted(.share)
                 case .physical: text = Format.size(node.physical)
                 case .logical: text = Format.size(node.logical)
                 case .items: text = node.isLeaf ? "" : node.items.formatted()
                 case .files: text = node.isLeaf ? "" : node.files.formatted()
                 case .folders: text = node.isLeaf ? "" : node.folders.formatted()
                 case .modified: text = Format.date(node.modified)
-                case .owner: text = node.isReal ? Owners.name(node.owner) : ""
-                case .permissions: text = node.isReal ? Permissions.text(node) : ""
+                case .opened: text = Format.date(session.used[ObjectIdentifier(node)] ?? 0)
+                case .owner: text = node.isReal && session.tree?.isRemote != true ? Owners.name(node.owner) : ""
+                case .permissions: text = node.isReal && session.tree?.isRemote != true ? Permissions.text(node) : ""
                 case .finding: text = Permissions.reason(node) ?? ""
                 case .path:
                     text = node.parent?.path ?? ""
@@ -322,15 +428,17 @@ struct FileOutline: NSViewRepresentable {
                 switch kind {
                 case .name:
                     text = "\(group.files.count) × \(group.files.first?.name ?? "")"
-                    cell.imageView?.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: "Duplicates")
-                    cell.toolTip = "SHA-256 \(group.hash)"
+                    cell.imageView?.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: String(localized: "Duplicates"))
+                    cell.toolTip = "\(group.algorithm.rawValue) \(group.hash)"
                     cell.badge(nil)
+                    cell.progress.value = nil
                 case .physical: text = Format.size(group.physical)
                 case .logical: text = Format.size(group.size * Int64(group.files.count))
-                case .path: text = group.reclaimable > 0 ? "\(Format.size(group.reclaimable)) can be freed" : "Already share their storage"
+                case .path: text = group.reclaimable > 0 ? String(localized: "\(Format.size(group.reclaimable)) can be freed") : String(localized: "Already share their storage")
                 default: break
                 }
             }
+            cell.alphaValue = node.map { DeletionQueue.shared.isDeleting($0.path) } == true ? 0.4 : 1
             cell.textField?.stringValue = text
             cell.textField?.textColor = secondary ? .secondaryLabelColor : .labelColor
             return cell
@@ -396,6 +504,7 @@ struct FileOutline: NSViewRepresentable {
 
 private final class TextCell: NSTableCellView {
     private let status = NSImageView()
+    let progress = ProgressBadge()
 
     init(_ column: Column) {
         super.init(frame: .zero)
@@ -417,11 +526,14 @@ private final class TextCell: NSTableCellView {
             status.symbolConfiguration = .init(pointSize: 11, weight: .medium)
             addSubview(image)
             addSubview(status)
+            progress.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(progress)
             imageView = image
             NSLayoutConstraint.activate([
                 image.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2), image.centerYAnchor.constraint(equalTo: centerYAnchor),
                 image.widthAnchor.constraint(equalToConstant: 16), image.heightAnchor.constraint(equalToConstant: 16),
-                status.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2), status.centerYAnchor.constraint(equalTo: centerYAnchor)
+                progress.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2), progress.centerYAnchor.constraint(equalTo: centerYAnchor),
+                status.trailingAnchor.constraint(equalTo: progress.leadingAnchor), status.centerYAnchor.constraint(equalTo: centerYAnchor)
             ])
             leading = label.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 6)
             trailing = label.trailingAnchor.constraint(lessThanOrEqualTo: status.leadingAnchor, constant: -4)
@@ -431,14 +543,18 @@ private final class TextCell: NSTableCellView {
 
     required init?(coder: NSCoder) { nil }
 
+    override var backgroundStyle: NSView.BackgroundStyle { didSet { progress.needsDisplay = true } }
+
     func badge(_ node: Node?) {
         let info: (String, String)? = if let node {
-            if node.flags.contains(.unreadable) { ("lock.fill", "MacDirStat can’t read this item") }
-            else if node.flags.contains(.cloudOnly) { ("icloud.and.arrow.down", "Only in the cloud") }
-            else if node.flags.contains(.skippedMount) { ("externaldrive", "Another volume. Scan it separately.") }
-            else if node.flags.contains(.sharedLink) { ("link", "Hard link. Its size is counted at another path.") }
-            else if node.flags.contains(.hardlink) { ("link", "Hard link") }
-            else if node.flags.contains(.symlink) { ("arrow.turn.up.right", "Symbolic link") }
+            if DeletionQueue.shared.isInReview(node.path) { ("text.badge.minus", String(localized: "In the deletion queue")) }
+            else if node.flags.contains(.unreadable) { ("lock.fill", String(localized: "MacDirStat can’t read this item")) }
+            else if node.flags.contains(.cloudOnly) { ("icloud.and.arrow.down", String(localized: "Only in the cloud")) }
+            else if node.flags.contains(.skippedMount) { ("externaldrive", String(localized: "Another volume. Scan it separately.")) }
+            else if node.flags.contains(.sharedLink) { ("link", String(localized: "Hard link. Its size is counted at another path.")) }
+            else if node.flags.contains(.hardlink) { ("link", String(localized: "Hard link")) }
+            else if node.flags.contains(.sharedBlocks) { ("square.on.square", String(localized: "Shares storage with another file. Shared parts count once.")) }
+            else if node.flags.contains(.symlink) { ("arrow.turn.up.right", String(localized: "Symbolic link")) }
             else { nil }
         } else { nil }
         status.image = info.flatMap { NSImage(systemSymbolName: $0.0, accessibilityDescription: $0.1) }
@@ -446,9 +562,45 @@ private final class TextCell: NSTableCellView {
     }
 }
 
+// A ring and a percentage for a folder that is still being scanned.
+private final class ProgressBadge: NSView {
+    var value: Double? {
+        didSet {
+            guard value != oldValue else { return }
+            if (value == nil) != (oldValue == nil) { invalidateIntrinsicContentSize() }
+            needsDisplay = true
+            setAccessibilityElement(value != nil)
+            setAccessibilityRole(.progressIndicator)
+            setAccessibilityLabel(String(localized: "Scanning"))
+            setAccessibilityValue(value?.formatted(.percent.precision(.fractionLength(0))))
+            toolTip = value == nil ? nil : String(localized: "This folder is still being scanned, so its size can grow.")
+        }
+    }
+    override var intrinsicContentSize: NSSize { NSSize(width: value == nil ? 0 : 50, height: 16) }
+
+    override func draw(_ dirty: NSRect) {
+        guard let value else { return }
+        let selected = (superview as? NSTableCellView)?.backgroundStyle == .emphasized
+        let ring = NSRect(x: bounds.maxX - 14, y: bounds.midY - 6, width: 12, height: 12)
+        let track = NSBezierPath(ovalIn: ring), arc = NSBezierPath()
+        track.lineWidth = 2.5
+        (selected ? NSColor.white.withAlphaComponent(0.3) : .quaternaryLabelColor).setStroke()
+        track.stroke()
+        arc.appendArc(withCenter: NSPoint(x: ring.midX, y: ring.midY), radius: 6, startAngle: 90, endAngle: 90 - 360 * max(0.02, value), clockwise: true)
+        arc.lineWidth = 2.5
+        arc.lineCapStyle = .round
+        (selected ? NSColor.white : .controlAccentColor).setStroke()
+        arc.stroke()
+        let text = NSAttributedString(string: value.formatted(.percent.precision(.fractionLength(0))), attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium), .foregroundColor: selected ? NSColor.white : .secondaryLabelColor])
+        let size = text.size()
+        text.draw(at: NSPoint(x: ring.minX - 5 - size.width, y: bounds.midY - size.height / 2))
+    }
+}
+
 // The share of the parent folder.
 private final class BarCell: NSTableCellView {
-    var fraction = 0.0 { didSet { needsDisplay = true; setAccessibilityLabel(fraction.formatted(.percent.precision(.fractionLength(1)))) } }
+    var fraction = 0.0 { didSet { needsDisplay = true; setAccessibilityLabel(fraction.formatted(.share)) } }
     var muted = false { didSet { needsDisplay = true } }
 
     override var backgroundStyle: NSView.BackgroundStyle { didSet { needsDisplay = true } }
@@ -469,6 +621,6 @@ private final class BarCell: NSTableCellView {
 
 enum UTTypeName {
     static func text(_ name: String) -> String {
-        UTType(filenameExtension: Node.fileExtension(name))?.localizedDescription ?? "File"
+        UTType(filenameExtension: Node.fileExtension(name))?.localizedDescription ?? String(localized: "File")
     }
 }

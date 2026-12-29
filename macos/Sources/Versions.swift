@@ -59,7 +59,7 @@ struct MacRelease: Decodable, Identifiable {
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             request.cachePolicy = .reloadIgnoringLocalCacheData
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw AppError("Could not read the public GitHub releases.") }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw AppError(String(localized: "Could not read the public GitHub releases.")) }
             let (releases, count) = try parse(data, prereleases: beta)
             result += releases
             if count < 100 { return result.sorted { older($1.build!, $0.build!) } }
@@ -70,16 +70,16 @@ struct MacRelease: Decodable, Identifiable {
     // Replaces the installed app. Only an image signed with this app's release key is opened.
     func install(over installed: URL) async throws {
         guard let build, let key = Bundle.main.infoDictionary?["SUPublicEDKey"] as? String, let keyData = Data(base64Encoded: key) else {
-            throw AppError("This version can’t be restored from the app. Download its installer from GitHub.")
+            throw AppError(String(localized: "This version can’t be restored from the app. Download its installer from GitHub."))
         }
         // Outside Applications the app can run from the disk image or a temporary read-only copy.
         let manager = FileManager.default
         guard !installed.path.contains("/AppTranslocation/"), manager.isWritableFile(atPath: installed.deletingLastPathComponent().path) else {
-            throw AppError("Move MacDirStat to the Applications folder first.")
+            throw AppError(String(localized: "Move MacDirStat to the Applications folder first."))
         }
         func fetched(_ response: URLResponse) throws {
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                throw AppError("Couldn’t get this version from GitHub. Check your internet connection and try again.")
+                throw AppError(String(localized: "Couldn’t get this version from GitHub. Check your internet connection and try again."))
             }
         }
         let (xml, feedResponse) = try await URLSession.shared.data(from: feed)
@@ -90,7 +90,7 @@ struct MacRelease: Decodable, Identifiable {
         guard let match = String(decoding: xml, as: UTF8.self).firstMatch(of: /sparkle:edSignature="([A-Za-z0-9+\/=]+)"/),
               let signature = Data(base64Encoded: String(match.1)),
               try Curve25519.Signing.PublicKey(rawRepresentation: keyData).isValidSignature(signature, for: Data(contentsOf: download, options: .mappedIfSafe)) else {
-            throw AppError("Could not verify this version.")
+            throw AppError(String(localized: "Could not verify this version."))
         }
         let stage = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: installed, create: true)
         defer { try? manager.removeItem(at: stage) }
@@ -105,7 +105,7 @@ struct MacRelease: Decodable, Identifiable {
             process.standardError = FileHandle.nullDevice
             try process.run()
             process.waitUntilExit()
-            guard process.terminationStatus == 0 else { throw AppError("Could not verify this version.") }
+            guard process.terminationStatus == 0 else { throw AppError(String(localized: "Could not verify this version.")) }
         }
         try tool("/usr/bin/hdiutil", "attach", image.path, "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", volume.path)
         do {
@@ -116,7 +116,7 @@ struct MacRelease: Decodable, Identifiable {
         // Read the property list directly. Bundle caches what it loaded from the same path.
         let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
         guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier, info?["CFBundleVersion"] as? String == build else {
-            throw AppError("Could not verify this version.")
+            throw AppError(String(localized: "Could not verify this version."))
         }
         try Task.checkCancellation()
         _ = try manager.replaceItemAt(installed, withItemAt: app, options: .usingNewMetadataOnly)
@@ -176,7 +176,7 @@ struct VersionBrowser: View {
             do {
                 versions = try await MacRelease.list().filter { MacRelease.older($0.build!, MacRelease.current) }
                 selection = versions.first?.id
-                if selection == nil { message = "No earlier versions were found on GitHub." }
+                if selection == nil { message = String(localized: "No earlier versions were found on GitHub.") }
             } catch { message = error.localizedDescription }
         }
     }

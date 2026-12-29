@@ -8,6 +8,10 @@ struct ScanOptions {
     // Shell patterns. A pattern with a slash matches the whole path, others match one name.
     var excluded: [String] = []
 
+    func isExcluded(_ name: String, _ path: String) -> Bool {
+        excluded.contains { fnmatch($0, $0.contains("/") ? path : name, FNM_CASEFOLD) == 0 }
+    }
+
     static func current(_ defaults: UserDefaults = .standard) -> ScanOptions {
         ScanOptions(followMounts: defaults.bool(forKey: "followMounts"), skipHidden: defaults.bool(forKey: "skipHidden"),
                     minimumSize: Int64(defaults.integer(forKey: "minimumSize")) * 1000,
@@ -17,18 +21,11 @@ struct ScanOptions {
 }
 
 struct ScanProgress {
-    struct Branch: Identifiable {
-        let id: Int
-        let name: String
-        var bytes: Int64 = 0
-        var pending = 1
-    }
     var files = 0
     var folders = 0
     var bytes: Int64 = 0
     var unreadable = 0
     var path = ""
-    var branches: [Branch] = []
 }
 
 enum Volumes {
@@ -69,13 +66,15 @@ func avoidCloudDownloads() {
 }
 
 // Reads folders on several threads with getattrlistbulk, which returns names and sizes without a stat call for each file.
+// The threads never change nodes that are already in the tree. They hand over each folder, and advance() adds it.
 final class Scanner: @unchecked Sendable {
     private struct Job {
         let node: Node
         let path: String
-        let branch: Int
     }
 
+    // Scheduled scans run slower, so they don’t get in the way.
+    var quality = QualityOfService.userInitiated
     private let targets: [String]
     private let options: ScanOptions
     private let condition = NSCondition()
@@ -84,9 +83,13 @@ final class Scanner: @unchecked Sendable {
     private var paused = false
     private var stopped = false
     private var state = ScanProgress()
+    private var ready = [FolderContents]()
+    private var logical = false
+    private let group = DispatchGroup()
     private var extensionIDs: [String: Int32] = ["": 0]
     private var extensionNames = [""]
     private var links = [ObjectIdentifier: HardLink]()
+    private var blocks = [ObjectIdentifier: BlockMap]()
     private let wholeDisk: Bool
     private let systemContainer: String?
 
@@ -119,6 +122,15 @@ final class Scanner: @unchecked Sendable {
 
     // Blocks until the scan ends. A stopped scan returns what it found and is marked as incomplete.
     func run(logical: Bool = false, free: Bool = false, unknown: Bool = false) -> FileTree {
+        let tree = start(logical: logical)
+        let spaces = wait()
+        withLargeStack { self.finish(tree, spaces, logical: logical, free: free, unknown: unknown) }
+        return tree
+    }
+
+    // Starts reading and returns a tree without contents. Call advance() to fill it, wait() until the end and then finish().
+    func start(logical: Bool) -> FileTree {
+        self.logical = logical
         let roots = targets.map { path -> Node in
             let node = Node(path, Volumes.space(path) == nil ? .folder : .volume)
             node.flags = .root
@@ -130,18 +142,7 @@ final class Scanner: @unchecked Sendable {
             }
             return node
         }
-        jobs = roots.enumerated().map { Job(node: $1, path: $1.name, branch: roots.count > 1 ? $0 : -1) }
-        if roots.count > 1 { state.branches = roots.enumerated().map { .init(id: $0, name: $1.displayName) } }
-
-        let group = DispatchGroup()
-        for _ in 0..<max(2, min(16, ProcessInfo.processInfo.activeProcessorCount)) {
-            group.enter()
-            let thread = Thread { [self] in work(); group.leave() }
-            thread.qualityOfService = .userInitiated
-            thread.stackSize = 1 << 20
-            thread.start()
-        }
-        group.wait()
+        jobs = roots.map { Job(node: $0, path: $0.name) }
 
         let root: Node
         if roots.count == 1 { root = roots[0] } else {
@@ -149,12 +150,42 @@ final class Scanner: @unchecked Sendable {
             root.children = roots
             for node in roots { node.parent = root }
         }
-        var spaces = [ObjectIdentifier: VolumeSpace]()
-        for node in roots { spaces[ObjectIdentifier(node)] = Volumes.space(node.name) }
-        let tree = FileTree(root: root, extensions: extensionNames, links: links, spaces: spaces)
-        tree.incomplete = stopped
-        withLargeStack { tree.recompute(logical: logical, free: free, unknown: unknown) }
+        let tree = FileTree(root: root)
+        tree.beginReading()
+        for _ in 0..<max(2, min(16, ProcessInfo.processInfo.activeProcessorCount)) {
+            group.enter()
+            let thread = Thread { [self] in work(); group.leave() }
+            thread.qualityOfService = quality
+            thread.stackSize = 1 << 20
+            thread.start()
+        }
         return tree
+    }
+
+    // Adds the folders that were read since the last call.
+    func advance(_ tree: FileTree, logical: Bool) {
+        let (folders, names) = condition.withLock {
+            defer { ready = [] }
+            return (ready, extensionNames)
+        }
+        tree.add(folders, extensions: names, logical: logical)
+    }
+
+    // Blocks until all threads are done and returns the space of each scanned volume.
+    func wait() -> [String: VolumeSpace] {
+        group.wait()
+        return Dictionary(targets.compactMap { path in Volumes.space(path).map { (path, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func finish(_ tree: FileTree, _ spaces: [String: VolumeSpace], logical: Bool, free: Bool, unknown: Bool) {
+        advance(tree, logical: logical)
+        tree.links = links
+        tree.blocks = blocks
+        for node in tree.roots { tree.spaces[ObjectIdentifier(node)] = spaces[node.name] }
+        tree.incomplete = stopped
+        tree.scanned = Date()
+        tree.endReading()
+        tree.recompute(logical: logical, free: free, unknown: unknown)
     }
 
     private func work() {
@@ -181,15 +212,17 @@ final class Scanner: @unchecked Sendable {
     private func read(_ job: Job, _ buffer: UnsafeMutableRawPointer, _ size: Int, _ types: inout [String: Int32]) {
         let node = job.node
         let prefix = job.path == "/" ? "/" : job.path + "/"
-        var children = [Node](), next = [Job](), found = [(ObjectIdentifier, HardLink)]()
-        var bytes: Int64 = 0
+        var children = [Node](), next = [Job](), found = [(ObjectIdentifier, HardLink)](), maps = [(ObjectIdentifier, BlockMap)]()
+        var bytes: Int64 = 0, lengths: Int64 = 0
         var files = 0, unreadable = 0
+        // Other threads may read this node, so its flags are handed over with the contents.
+        var flags: Flags = []
 
         let descriptor = open(job.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK)
         if descriptor < 0 {
             // EDEADLK means that the folder is only in the cloud.
-            if errno == EDEADLK || node.flags.contains(.cloudOnly) { node.flags.insert(.cloudOnly) }
-            else { node.flags.insert(.unreadable); unreadable = 1 }
+            if errno == EDEADLK || node.flags.contains(.cloudOnly) { flags.insert(.cloudOnly) }
+            else { flags.insert(.unreadable); unreadable = 1 }
         } else {
             defer { close(descriptor) }
             var request = attrlist()
@@ -199,12 +232,13 @@ final class Scanner: @unchecked Sendable {
                 | attrgroup_t(ATTR_CMN_FLAGS) | attrgroup_t(ATTR_CMN_FILEID) | attrgroup_t(ATTR_CMN_ERROR)
             request.dirattr = attrgroup_t(ATTR_DIR_MOUNTSTATUS)
             request.fileattr = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_TOTALSIZE) | attrgroup_t(ATTR_FILE_ALLOCSIZE)
+            request.forkattr = attrgroup_t(ATTR_CMNEXT_EXT_FLAGS)
             while !isStopped {
-                let count = getattrlistbulk(descriptor, &request, buffer, size, 0)
+                let count = getattrlistbulk(descriptor, &request, buffer, size, UInt64(FSOPT_ATTR_CMN_EXTENDED))
                 if count == 0 { break }
                 if count < 0 {
                     if errno == EINTR { continue }
-                    if errno == EDEADLK { node.flags.insert(.cloudOnly) } else { node.flags.insert(.unreadable); unreadable += 1 }
+                    if errno == EDEADLK { flags.insert(.cloudOnly) } else { flags.insert(.unreadable); unreadable += 1 }
                     break
                 }
                 var entry = buffer
@@ -235,7 +269,7 @@ final class Scanner: @unchecked Sendable {
 
                     let path = prefix + name
                     let hidden = name.utf8.first == UInt8(ascii: ".") || status & UInt32(UF_HIDDEN) != 0
-                    if options.skipHidden && hidden || isExcluded(name, path) { continue }
+                    if options.skipHidden && hidden || options.isExcluded(name, path) { continue }
                     let folder = object == VDIR.rawValue
                     let child = Node(name, folder ? .folder : .file)
                     child.parent = node
@@ -250,7 +284,7 @@ final class Scanner: @unchecked Sendable {
                         let mount = given.dirattr & attrgroup_t(ATTR_DIR_MOUNTSTATUS) != 0 ? take(UInt32.self) : 0
                         if wholeDisk && Volumes.firmlinkTargets.contains(path) { continue }
                         if mount & UInt32(DIR_MNTSTATUS_MNTPOINT) != 0 && !entersMount(path) { child.flags.insert(.skippedMount) }
-                        else if failure == 0 { next.append(Job(node: child, path: path, branch: job.branch)) }
+                        else if failure == 0 { next.append(Job(node: child, path: path)) }
                     } else {
                         let linkCount = given.fileattr & attrgroup_t(ATTR_FILE_LINKCOUNT) != 0 ? take(UInt32.self) : 1
                         child.logical = given.fileattr & attrgroup_t(ATTR_FILE_TOTALSIZE) != 0 ? take(Int64.self) : 0
@@ -266,27 +300,30 @@ final class Scanner: @unchecked Sendable {
                             child.flags.insert(.hardlink)
                             found.append((ObjectIdentifier(child), HardLink(device: device, inode: inode, physical: child.physical)))
                         }
+                        let extended = given.forkattr & attrgroup_t(ATTR_CMNEXT_EXT_FLAGS) != 0 ? take(UInt64.self) : 0
+                        if extended & UInt64(EF_MAY_SHARE_BLOCKS) != 0, object == VREG.rawValue, child.physical > 0, !child.flags.contains(.cloudOnly) {
+                            let file = openat(descriptor, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                            if file >= 0 {
+                                if let map = BlockMap(file, device: device, physical: child.physical, length: child.logical) { maps.append((ObjectIdentifier(child), map)) }
+                                close(file)
+                            }
+                        }
                         files += 1
                         bytes += child.physical
+                        lengths += child.logical
                     }
                     children.append(child)
                 }
             }
         }
-        node.children = children
+        Node.sort(&children, logical)
+        let contents = FolderContents(node: node, children: children, reading: next.map(\.node), flags: flags, files: files, physical: bytes, logical: lengths)
 
         condition.withLock {
-            if job.branch < 0 && !next.isEmpty {
-                // The first level becomes the list of branches in the progress view.
-                for index in next.indices {
-                    next[index] = Job(node: next[index].node, path: next[index].path, branch: state.branches.count)
-                    state.branches.append(.init(id: state.branches.count, name: next[index].node.name))
-                }
-            } else if job.branch >= 0 {
-                state.branches[job.branch].bytes += bytes
-                state.branches[job.branch].pending += next.count - 1
-            }
+            // A folder is always handed over before the folders inside it.
+            ready.append(contents)
             for (id, link) in found { links[id] = link }
+            for (id, map) in maps { blocks[id] = map }
             state.files += files
             state.folders += next.count
             state.bytes += bytes
@@ -305,10 +342,6 @@ final class Scanner: @unchecked Sendable {
             extensionIDs[suffix] = id
             return id
         }
-    }
-
-    private func isExcluded(_ name: String, _ path: String) -> Bool {
-        options.excluded.contains { fnmatch($0, $0.contains("/") ? path : name, FNM_CASEFOLD) == 0 }
     }
 
     // A scan of the startup disk includes the system volumes that share its space, but no snapshots, network or other disks.

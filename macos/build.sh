@@ -89,6 +89,9 @@ trap 'rm -rf "$staging" "${download:-}"' EXIT
 app="$staging/$app_name"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Frameworks"
+/bin/bash mtp.sh
+cp "$workspace"/mtp/*-LICENSE "$contents/Resources/"
+cp -R Resources/*.lproj "$contents/Resources/"
 cp Info.plist "$contents/Info.plist"
 cp versions.md "$contents/Resources/versions.md"
 cp "$root/LICENSE.md" "$contents/Resources/LICENSE.md"
@@ -108,22 +111,60 @@ xcrun actool "$PWD/MacDirStat.icon" --compile "$contents/Resources" --app-icon M
     --minimum-deployment-target "$minimum_os" --output-partial-info-plist "$staging/icon.plist" --errors --output-format human-readable-text >/dev/null
 [[ -f "$contents/Resources/Assets.car" && -f "$contents/Resources/MacDirStat.icns" ]] || { echo "Could not build the app icon." >&2; exit 1; }
 
-swift_flags=(-swift-version 5 -enable-bare-slash-regex -O -F "$sparkle" -framework Sparkle
-    -module-cache-path "$workspace/ModuleCache" -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
-if [[ "${SWIFT_DISABLE_PLUGIN_SANDBOX:-0}" == 1 ]]; then swift_flags+=(-disable-sandbox); fi
+common_flags=(-swift-version 5 -enable-bare-slash-regex -O -whole-module-optimization -module-cache-path "$workspace/ModuleCache")
+if [[ "${SWIFT_DISABLE_PLUGIN_SANDBOX:-0}" == 1 ]]; then common_flags+=(-disable-sandbox); fi
+toolchain="$(dirname "$(dirname "$(dirname "$(xcrun -f swiftc)")")")"
+plutil -extract constValueProtocols json -o "$staging/protocols.json" "$toolchain/usr/share/swift/SwiftConstantValues/AppIntents.json"
+# The compiler also writes down the actions for Shortcuts and Spotlight.
+swift_flags=("${common_flags[@]}" -import-objc-header "$workspace/mtp/libmtp.h" -L "$workspace/mtp" -lmtp -lusb-1.0 -liconv -framework IOKit -framework Security
+    -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks -module-name MacDirStat
+    -Xfrontend -const-gather-protocols-file -Xfrontend "$staging/protocols.json")
+extension_flags=("${common_flags[@]}" -application-extension -parse-as-library -Xlinker -e -Xlinker _NSExtensionMain)
 
 # macOS 26 still runs on Intel Macs. Both builds run at the same time.
 builds=()
 for arch in "${archs[@]}"; do
-    xcrun swiftc "${swift_flags[@]}" -whole-module-optimization -target "$arch-apple-macos$minimum_os" Sources/*.swift -o "$staging/MacDirStat-$arch" &
+    target="$arch-apple-macos$minimum_os"
+    xcrun swiftc "${swift_flags[@]}" -target "$target" -emit-const-values-path "$staging/$arch.swiftconstvalues" Sources/*.swift -o "$staging/MacDirStat-$arch" &
+    builds+=($!)
+    xcrun swiftc "${extension_flags[@]}" -module-name Widget -target "$target" Extensions/Widget.swift Sources/Disks.swift -o "$staging/Widget-$arch" &
+    builds+=($!)
+    xcrun swiftc "${extension_flags[@]}" -module-name Finder -target "$target" Extensions/Finder.swift -o "$staging/Finder-$arch" &
     builds+=($!)
 done
 for build in "${builds[@]}"; do wait "$build"; done
 lipo -create "${archs[@]/#/$staging/MacDirStat-}" -output "$contents/MacOS/MacDirStat"
 
+printf '%s\n' "$PWD"/Sources/*.swift > "$staging/sources"
+printf '%s\n' "$staging/${archs[0]}.swiftconstvalues" > "$staging/values"
+xcrun appintentsmetadataprocessor --output "$contents/Resources" --toolchain-dir "$toolchain" --module-name MacDirStat \
+    --sdk-root "$(xcrun --show-sdk-path)" --xcode-version "$(xcodebuild -version | awk 'END { print $NF }')" --platform-family macOS \
+    --deployment-target "$minimum_os" --target-triple "${archs[0]}-apple-macos$minimum_os" --source-file-list "$staging/sources" \
+    --swift-const-vals-list "$staging/values" --no-app-shortcuts-localization --force >"$staging/intents.log" 2>&1 || { cat "$staging/intents.log" >&2; exit 1; }
+[[ -f "$contents/Resources/Metadata.appintents/extract.actionsdata" ]] || { echo "Could not prepare the actions for Shortcuts." >&2; exit 1; }
+
+# The widget and the Finder menu are small apps of their own inside the app.
+for name in Widget Finder; do
+    extension="$contents/PlugIns/$name.appex/Contents"
+    mkdir -p "$extension/MacOS" "$extension/Resources"
+    lipo -create "${archs[@]/#/$staging/$name-}" -output "$extension/MacOS/$name"
+    cp "Extensions/$name.plist" "$extension/Info.plist"
+    "$plist" -c "Set :CFBundleShortVersionString $version" "$extension/Info.plist"
+    "$plist" -c "Set :CFBundleVersion $build_version" "$extension/Info.plist"
+    "$plist" -c "Set :CFBundleIdentifier $("$plist" -c 'Print :CFBundleIdentifier' "$contents/Info.plist").$(echo "$name" | tr '[:upper:]' '[:lower:]')" "$extension/Info.plist"
+    # Extensions only read their own files, so they get the few texts that they show.
+    for folder in Resources/*.lproj; do
+        mkdir "$extension/Resources/$(basename "$folder")"
+        grep -F -f Extensions/texts "$folder/Localizable.strings" > "$extension/Resources/$(basename "$folder")/Localizable.strings"
+    done
+done
+
 sign() {
     if "$release" && [[ -n "$identity" ]]; then codesign --force --timestamp --options runtime --sign "$identity" "$@"
     else codesign --force --sign - "$@"; fi
+}
+sign_extensions() {
+    for name in Widget Finder; do sign --entitlements "Extensions/$name.entitlements" "$contents/PlugIns/$name.appex"; done
 }
 notarize() {
     xcrun notarytool submit "$1" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
@@ -132,6 +173,7 @@ notarize() {
 if "$release"; then
     framework="$contents/Frameworks/Sparkle.framework/Versions/B"
     for component in "$framework/Autoupdate" "$framework/Updater.app" "$framework"/XPCServices/*.xpc "$framework"; do sign "$component"; done
+    sign_extensions
     sign --entitlements MacDirStat.entitlements "$app"
     codesign --verify --deep --strict "$app"
     if [[ -n "$identity" ]]; then
@@ -159,6 +201,7 @@ if "$release"; then
     printf 'Attach both files to the GitHub release %s: %s\n' "$tag" "$output"
     [[ -n "$identity" ]] || echo "Without a Developer ID, users approve the first launch in System Settings > Privacy & Security."
 else
+    sign_extensions
     codesign --force --sign - "$app"
     codesign --verify --deep --strict "$app"
     output="$workspace/$app_name"

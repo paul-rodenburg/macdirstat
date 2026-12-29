@@ -33,8 +33,8 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     nonisolated static let api = "https://api.github.com/repos/paul-rodenburg/macdirstat/releases"
     nonisolated static let releases = project.appendingPathComponent("releases")
 
-    private(set) var status = "Check GitHub Releases for a newer version."
-    private(set) var button = "Check for Updates"
+    private(set) var status = String(localized: "Check GitHub Releases for a newer version.")
+    private(set) var button = String(localized: "Check for Updates")
     private(set) var working = false
     private(set) var fraction: Double?
     private(set) var automatic = false
@@ -56,8 +56,13 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     func cancel() { cancelDownloadOrCheck?() }
 
     func start() {
+        Localization.shared.changed = { old, new in
+            MenuLanguage.shared.apply()
+            self.status = Localization.translate(self.status, from: old, to: new)
+            self.button = Localization.translate(self.button, from: old, to: new)
+        }
         guard Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil else {
-            status = "Development build. Check which macOS release is available on GitHub."
+            status = String(localized: "Development build. Check which macOS release is available on GitHub.")
             return
         }
         let engine = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: self)
@@ -68,12 +73,12 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
             automatic = engine.automaticallyChecksForUpdates
             if automatic, !engine.sessionInProgress {
                 startupCheck = true
-                begin("Checking GitHub Releases…")
+                begin(String(localized: "Checking GitHub Releases…"))
                 Task {
                     let available = await findFeed()
                     guard available, automatic, !engine.sessionInProgress else {
                         startupCheck = false
-                        return ready("Check for Updates", available ? "Check GitHub Releases for a newer version." : "No stable macOS releases have been published on GitHub yet.")
+                        return ready(String(localized: "Check for Updates"), available ? String(localized: "Check GitHub Releases for a newer version.") : String(localized: "No stable macOS releases have been published on GitHub yet."))
                     }
                     engine.checkForUpdatesInBackground()
                 }
@@ -90,7 +95,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         automatic = enabled
         if !enabled && startupCheck { cancelDownloadOrCheck?() }
         if !working && action == nil {
-            status = enabled ? "Automatic updates are enabled." : "Automatic updates are off."
+            status = enabled ? String(localized: "Automatic updates are enabled.") : String(localized: "Automatic updates are off.")
         }
     }
 
@@ -104,34 +109,34 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         if let action {
             if pendingInstall, Router.shared.hasScans {
                 let alert = NSAlert()
-                alert.messageText = "Restart to Update?"
-                alert.informativeText = "Open scans close. Save a report first if you want to keep one."
-                alert.addButton(withTitle: "Restart")
-                alert.addButton(withTitle: "Cancel")
+                alert.messageText = String(localized: "Restart to Update?")
+                alert.informativeText = String(localized: "Open scans close. Save a report first if you want to keep one.")
+                alert.addButton(withTitle: String(localized: "Restart"))
+                alert.addButton(withTitle: String(localized: "Cancel"))
                 guard alert.runModal() == .alertFirstButtonReturn else { return }
             }
             action()
         } else if updater.canCheckForUpdates {
-            begin("Checking GitHub Releases…")
+            begin(String(localized: "Checking GitHub Releases…"))
             Task {
-                guard await findFeed() else { return ready("Check for Updates", "No stable macOS releases have been published on GitHub yet.") }
+                guard await findFeed() else { return ready(String(localized: "Check for Updates"), String(localized: "No stable macOS releases have been published on GitHub yet.")) }
                 updater.checkForUpdates()
             }
         }
     }
 
     private func checkDevelopmentBuild() {
-        begin("Checking GitHub Releases…")
+        begin(String(localized: "Checking GitHub Releases…"))
         Task {
             do {
                 if let latest = try await MacRelease.list().first, let build = latest.build {
                     if MacRelease.older(MacRelease.current, build) { note = VersionNote(version: build, markdown: latest.body ?? "") }
-                    ready("Check for Updates", "Latest macOS release is \(build). Install the signed app to enable in-app updates.")
+                    ready(String(localized: "Check for Updates"), String(localized: "Latest macOS release is \(build). Install the signed app to enable in-app updates."))
                 } else {
-                    ready("Check for Updates", "No stable macOS releases have been published on GitHub yet.")
+                    ready(String(localized: "Check for Updates"), String(localized: "No stable macOS releases have been published on GitHub yet."))
                 }
             } catch {
-                ready("Check for Updates", "Could not check GitHub Releases. \(error.localizedDescription)")
+                ready(String(localized: "Check for Updates"), String(localized: "Could not check GitHub Releases. \(error.localizedDescription)"))
             }
         }
     }
@@ -175,7 +180,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
         startupCheck = false
-        begin("Checking GitHub Releases…")
+        begin(String(localized: "Checking GitHub Releases…"))
         cancelDownloadOrCheck = cancellation
     }
 
@@ -183,17 +188,17 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
         saveNote(item)
         if item.isInformationOnlyUpdate {
-            ready("Check for Updates", "Version \(item.displayVersionString) is available on GitHub Releases.")
+            ready(String(localized: "Check for Updates"), String(localized: "Version \(item.displayVersionString) is available on GitHub Releases."))
             reply(.dismiss)
             return
         }
         pendingInstall = state.stage == .installing
         if pendingInstall {
-            ready("Restart and Update", "Version \(item.displayVersionString) is ready to install.") { reply(.install) }
+            ready(String(localized: "Restart and Update"), String(localized: "Version \(item.displayVersionString) is ready to install.")) { reply(.install) }
         } else if state.stage == .downloaded {
-            ready("Prepare Update", "Version \(item.displayVersionString) has been downloaded.") { reply(.install) }
+            ready(String(localized: "Prepare Update"), String(localized: "Version \(item.displayVersionString) has been downloaded.")) { reply(.install) }
         } else {
-            ready("Download Update", "Version \(item.displayVersionString) is available.") { reply(.install) }
+            ready(String(localized: "Download Update"), String(localized: "Version \(item.displayVersionString) is available.")) { reply(.install) }
         }
     }
 
@@ -202,20 +207,20 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
         note = nil
-        ready("Check for Updates", error.localizedDescription)
+        ready(String(localized: "Check for Updates"), error.localizedDescription)
         acknowledgement()
     }
 
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
         pendingInstall = false
-        ready("Check for Updates", error.localizedDescription)
+        ready(String(localized: "Check for Updates"), error.localizedDescription)
         acknowledgement()
     }
 
     func showDownloadInitiated(cancellation: @escaping () -> Void) {
         received = 0
         expected = 0
-        begin("Downloading update…")
+        begin(String(localized: "Downloading update…"))
         cancelDownloadOrCheck = cancellation
     }
 
@@ -230,29 +235,29 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 
     func showDownloadDidStartExtractingUpdate() {
         cancelDownloadOrCheck = nil
-        begin("Verifying and preparing update…")
+        begin(String(localized: "Verifying and preparing update…"))
     }
 
     func showExtractionReceivedProgress(_ progress: Double) { fraction = progress }
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
         pendingInstall = true
-        ready("Restart and Update", "Version \(note?.version ?? "") is ready to install.") { reply(.install) }
+        ready(String(localized: "Restart and Update"), String(localized: "Version \(note?.version ?? "") is ready to install.")) { reply(.install) }
     }
 
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool,
                               retryTerminatingApplication: @escaping () -> Void) {
-        begin("Installing update…")
+        begin(String(localized: "Installing update…"))
     }
 
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
         pendingInstall = false
-        ready("Check for Updates", "The update was installed.")
+        ready(String(localized: "Check for Updates"), String(localized: "The update was installed."))
         acknowledgement()
     }
 
     func dismissUpdateInstallation() {
-        if working { ready("Check for Updates", status) }
+        if working { ready(String(localized: "Check for Updates"), status) }
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) { saveNote(item) }
@@ -262,8 +267,8 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         saveNote(item)
         startupCheck = false
         pendingInstall = true
-        ready("Restart and Update", "Version \(item.displayVersionString) will install when you quit.") { [weak self] in
-            self?.begin("Installing update…")
+        ready(String(localized: "Restart and Update"), String(localized: "Version \(item.displayVersionString) will install when you quit.")) { [weak self] in
+            self?.begin(String(localized: "Installing update…"))
             install()
         }
         return true
@@ -273,9 +278,9 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         startupCheck = false
         if let error {
             pendingInstall = false
-            ready("Check for Updates", error.localizedDescription)
+            ready(String(localized: "Check for Updates"), error.localizedDescription)
         } else if !pendingInstall && action == nil {
-            ready("Check for Updates", "Check GitHub Releases for a newer version.")
+            ready(String(localized: "Check for Updates"), String(localized: "Check GitHub Releases for a newer version."))
         }
     }
 }

@@ -109,7 +109,7 @@ final class GraphCanvas: NSView, NSMenuDelegate {
         self.options = options
         self.revision = revision
         tree = session.tree
-        setAccessibilityLabel("\(options.style.rawValue) of \(root?.displayName ?? "nothing")")
+        setAccessibilityLabel(Localization.text(options.style.rawValue) + " · " + (root?.displayName ?? ""))
         render()
     }
 
@@ -126,7 +126,7 @@ final class GraphCanvas: NSView, NSMenuDelegate {
         if let tree, let root, bounds.width >= 1, bounds.height >= 1 {
             picture = GraphRenderer(tree: tree, root: root, options: options, width: Int(bounds.width * scale), height: Int(bounds.height * scale), scale: scale).draw()
         } else { picture = GraphPicture() }
-        marks.hovered = nil
+        marks.hovered = session.hover.flatMap { $0 === root ? nil : picture.outline(of: $0) }
         updateMarks()
         needsDisplay = true
     }

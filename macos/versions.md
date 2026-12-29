@@ -1,5 +1,45 @@
 # MacDirStat versions
 
+## 1.1
+
+### New
+- See folders, sizes and the graph while a scan is running, with the progress of each folder
+- Compare a scan with an earlier scan or a saved report to see what grew, shrank, appeared or disappeared
+- Schedule daily, weekly or monthly scans of the folders you choose
+- Get a notification when a disk is almost full or a folder grows by more than the amount you set
+- Check free space in the menu bar or with the Free Space widget
+- Start MacDirStat at login without opening a window
+- Right-click folders or disks in Finder to scan them with MacDirStat
+- Use Shortcuts to scan disks and folders, check free space, measure a folder or find its largest files
+- The same 25 languages as WinDirStat, which you can switch without a restart
+- Delete in the background, with progress, a stop button and a queue
+- Collect items in the deletion queue and review them before anything is deleted
+- See how much space deleting the queued items together would free, even when files share storage
+- Find large files and apps you haven’t used in months, with a choice of size and time limits
+- Review settings, caches and other files left behind by apps you removed
+- Scan Android phones, cameras and other MTP devices over USB
+- Scan S3-compatible storage, Azure Blob Storage and WebDAV without downloading files
+- Save server connections and optionally keep their credentials in the Keychain
+- Choose iCloud Drive and other synced folders directly in the scan window
+- Choose SHA-256, SHA-384 or SHA-512 to find duplicates
+- Search the settings, and go back and forward between their pages
+- Rest the pointer on a column title to read what it means
+
+### Improved
+- Drag the divider below All Files all the way down to hide the graph, then drag it back up to show it again
+- Open files and folders while a scan runs, or enter a search to run when it finishes
+- Scans of synced folders show full file sizes even when the files are only in the cloud
+- Choose the duplicate hash on the command line with `--hash` and see which one was used in the report
+- Folders show their real size when files share storage, such as copies made in Finder
+- Liquid Glass control to switch between file types and details
+- Settings icons have the same spacing and shadow as in System Settings
+
+### Fixed
+- The previous item in the sidebar no longer stays bold after you switch views
+
+### Removed
+- Storage Age
+
 ## 1.0
 
 The first version of WinDirStat for macOS.
