@@ -39,6 +39,7 @@
 "Results" = "Resultater";
 "Tools" = "Verktøy";
 "Recent Scans" = "Nylige skanninger";
+"Remove from Recent Scans" = "Fjern fra nylige skanninger";
 "Update Available" = "Oppdatering tilgjengelig";
 "Settings" = "Innstillinger";
 "All Files" = "Alle filer";
@@ -602,3 +603,31 @@
 "Get the free space of ${disk}" = "Hent ledig plass på ${disk}";
 "Get the size of ${folder}" = "Hent størrelsen på ${folder}";
 "Find the ${count} largest files in ${folder}" = "Finn de ${count} største filene i ${folder}";
+
+/* Full Disk Access */
+"Apple Support" = "Apple-kundestøtte";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "Full tilgang lar MacDirStat lese og endre beskyttede filer. Du kan også skanne uten.";
+"In Privacy & Security, click **Full Disk Access**." = "Klikk på **Full disktilgang** under Personvern og sikkerhet.";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "**Klikk på +** under listen for å åpne filvelgeren. Hvis MacDirStat allerede står på listen, slår du det på i stedet.";
+"Drag this icon into the **Open** dialog, then click **Open**." = "Dra dette symbolet til **Åpne**-vinduet og klikk på **Åpne**.";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "Velg Omgå systembeskyttelse hvis du blir spurt. Les hvert alternativ og klikk på OK for alle.";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "Klikk på Slå på full disktilgang. Bekreft identiteten din og klikk på Endre innstillinger hvis du blir bedt om det.";
+"Turn on MacDirStat and authenticate if asked." = "Slå på MacDirStat og bekreft identiteten din hvis du blir bedt om det.";
+"Choose Quit & Reopen if prompted, then scan again." = "Velg Avslutt og åpne igjen hvis du blir spurt, og skann på nytt.";
+
+/* Welcome */
+"Welcome to MacDirStat" = "Velkommen til MacDirStat";
+"Get Started" = "Kom i gang";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "Velg en disk, en mappe eller skylagring for å se hva som tar plass.";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "Større blokker viser større filer. Dobbeltklikk på en blokk for å zoome inn.";
+"Find identical files even when their names differ." = "Finn identiske filer selv om de har ulike navn.";
+"Review files and see how much space you could free before deleting them." = "Se gjennom filene og sjekk hvor mye plass du kan frigjøre før du sletter dem.";
+
+/* Reinstall */
+"Current version" = "Gjeldende versjon";
+"Fresh Install…" = "Ren installasjon…";
+"Reinstall MacDirStat and erase its data?" = "Vil du installere MacDirStat på nytt og slette appens data?";
+"Erase and Reinstall" = "Slett og installer på nytt";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "MacDirStat starter på nytt og sletter innstillinger, hurtigbuffere, skannelogg, tidsplaner, lagrede tilkoblinger og tilhørende passord i Nøkkelring. Filene og de eksporterte rapportene dine beholdes.";
+"Finish the pending update or deletion first." = "Fullfør oppdateringen eller slettingen først.";
+"This replaces the development build with the release app." = "Utviklingsversjonen erstattes med den utgitte versjonen.";

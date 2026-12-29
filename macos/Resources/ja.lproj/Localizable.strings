@@ -39,6 +39,7 @@
 "Results" = "結果";
 "Tools" = "ツール";
 "Recent Scans" = "最近のスキャン";
+"Remove from Recent Scans" = "最近のスキャンから削除";
 "Update Available" = "アップデートがあります";
 "Settings" = "設定";
 "All Files" = "すべてのファイル";
@@ -602,3 +603,31 @@
 "Get the free space of ${disk}" = "${disk}の空き領域を取得";
 "Get the size of ${folder}" = "${folder}のサイズを取得";
 "Find the ${count} largest files in ${folder}" = "${folder}内の最大のファイルを${count}個検索";
+
+/* Full Disk Access */
+"Apple Support" = "Apple サポート";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "フルアクセスを許可すると、MacDirStat は保護されたファイルを読み取り、変更できます。許可しなくてもスキャンできます。";
+"In Privacy & Security, click **Full Disk Access**." = "「プライバシーとセキュリティ」で「**フルディスクアクセス**」をクリックします。";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "リストの下の「**+**」をクリックしてファイル選択画面を開きます。MacDirStat がすでにある場合は、スイッチをオンにします。";
+"Drag this icon into the **Open** dialog, then click **Open**." = "このアイコンを「**開く**」ダイアログにドラッグし、「**開く**」をクリックします。";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "確認を求められたら「システム保護をバイパス」を選びます。各項目を確認し、すべての項目で「OK」をクリックします。";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "「フルディスクアクセスをオンにする」をクリックします。求められたら認証し、「設定を変更」をクリックします。";
+"Turn on MacDirStat and authenticate if asked." = "MacDirStat をオンにして、求められたら認証します。";
+"Choose Quit & Reopen if prompted, then scan again." = "求められたら「終了して再度開く」を選び、もう一度スキャンします。";
+
+/* Welcome */
+"Welcome to MacDirStat" = "MacDirStatへようこそ";
+"Get Started" = "はじめる";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "ディスク、フォルダ、クラウドストレージを選んで、何が容量を使っているか確認できます。";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "大きいブロックほどファイルのサイズも大きくなります。ブロックをダブルクリックすると拡大できます。";
+"Find identical files even when their names differ." = "名前が異なっていても、内容が同じファイルを見つけられます。";
+"Review files and see how much space you could free before deleting them." = "削除する前にファイルを確認し、どれだけ容量を空けられるか把握できます。";
+
+/* Reinstall */
+"Current version" = "現在のバージョン";
+"Fresh Install…" = "クリーンインストール…";
+"Reinstall MacDirStat and erase its data?" = "MacDirStatを再インストールしてアプリのデータを消去しますか？";
+"Erase and Reinstall" = "消去して再インストール";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "MacDirStatが再起動し、設定、キャッシュ、スキャン履歴、スケジュール、保存した接続とそのキーチェーンパスワードが消去されます。ファイルと書き出したレポートは残ります。";
+"Finish the pending update or deletion first." = "先に保留中のアップデートまたは削除を完了してください。";
+"This replaces the development build with the release app." = "開発版がリリース版に置き換わります。";

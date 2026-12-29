@@ -39,6 +39,7 @@
 "Results" = "Tulemused";
 "Tools" = "Tööriistad";
 "Recent Scans" = "Hiljutised skannimised";
+"Remove from Recent Scans" = "Eemalda hiljutistest skannimistest";
 "Update Available" = "Uuendus on saadaval";
 "Settings" = "Seaded";
 "All Files" = "Kõik failid";
@@ -602,3 +603,31 @@
 "Get the free space of ${disk}" = "Hangi ketta ${disk} vaba ruum";
 "Get the size of ${folder}" = "Hangi kausta ${folder} suurus";
 "Find the ${count} largest files in ${folder}" = "Leia ${count} suurimat faili kaustast ${folder}";
+
+/* Full Disk Access */
+"Apple Support" = "Apple’i tugi";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "Täisjuurdepääs lubab MacDirStatil kaitstud faile lugeda ja muuta. Skannida saab ka ilma selleta.";
+"In Privacy & Security, click **Full Disk Access**." = "Klõpsa jaotises Privaatsus ja turvalisus valikul **Ketta täisjuurdepääs**.";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "**Klõpsa loendi all nuppu +**, et avada failivalik. Kui MacDirStat on juba loendis, lülita see lihtsalt sisse.";
+"Drag this icon into the **Open** dialog, then click **Open**." = "Lohista see ikoon aknasse **Ava** ja klõpsa nuppu **Ava**.";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "Kui küsitakse, vali süsteemikaitsest möödumine. Vaata iga valik üle ja klõpsa igaühe juures nuppu OK.";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "Lülita ketta täisjuurdepääs sisse. Vajaduse korral kinnita oma isik ja klõpsa nuppu Muuda seadeid.";
+"Turn on MacDirStat and authenticate if asked." = "Lülita MacDirStat sisse ja kinnita vajaduse korral oma isik.";
+"Choose Quit & Reopen if prompted, then scan again." = "Kui küsitakse, vali Sulge ja ava uuesti ning skanni uuesti.";
+
+/* Welcome */
+"Welcome to MacDirStat" = "Tere tulemast MacDirStati";
+"Get Started" = "Alusta";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "Vali ketas, kaust või pilvesalvestusruum, et näha, mis ruumi võtab.";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "Suuremad plokid tähistavad suuremaid faile. Suurendamiseks tee plokil topeltklõps.";
+"Find identical files even when their names differ." = "Leia identsed failid ka siis, kui nende nimed erinevad.";
+"Review files and see how much space you could free before deleting them." = "Vaata failid enne kustutamist üle ja kontrolli, kui palju ruumi saad vabastada.";
+
+/* Reinstall */
+"Current version" = "Praegune versioon";
+"Fresh Install…" = "Puhas install…";
+"Reinstall MacDirStat and erase its data?" = "Kas installida MacDirStat uuesti ja kustutada selle andmed?";
+"Erase and Reinstall" = "Kustuta ja installi uuesti";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "MacDirStat taaskäivitub ning kustutab seaded, vahemälud, skannimisajaloo, ajakavad, salvestatud ühendused ja nende paroolid võtmehoidjas. Failid ja eksporditud aruanded jäävad alles.";
+"Finish the pending update or deletion first." = "Lõpeta esmalt pooleliolev uuendamine või kustutamine.";
+"This replaces the development build with the release app." = "Arendusversioon asendatakse avaldatud versiooniga.";

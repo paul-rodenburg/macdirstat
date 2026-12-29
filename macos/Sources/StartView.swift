@@ -60,12 +60,12 @@ struct StartView: View {
                     Button(chosen.count > 1 ? String(localized: "Scan \(chosen.count) Locations") : String(localized: "Scan")) { start() }
                         .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction).disabled(chosen.isEmpty)
                 }.controlSize(.large)
-                if !DiskAccess.isGranted {
+                if !DiskAccess.shared.isGranted {
                     HStack(spacing: 10) {
                         Image(systemName: "lock.fill").foregroundStyle(.secondary)
                         Text("Without Full Disk Access, macOS hides some folders and may ask for permission during a scan.").font(.callout).foregroundStyle(.secondary)
                         Spacer(minLength: 0)
-                        Button("Open Settings…", action: DiskAccess.openSettings)
+                        Button("Open Settings…", action: DiskAccess.shared.showGuide)
                     }
                 }
             }

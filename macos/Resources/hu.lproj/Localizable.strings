@@ -39,6 +39,7 @@
 "Results" = "Eredmények";
 "Tools" = "Eszközök";
 "Recent Scans" = "Legutóbbi vizsgálatok";
+"Remove from Recent Scans" = "Eltávolítás a legutóbbi vizsgálatok közül";
 "Update Available" = "Frissítés érhető el";
 "Settings" = "Beállítások";
 "All Files" = "Minden fájl";
@@ -602,3 +603,31 @@
 "Get the free space of ${disk}" = "${disk} szabad helyének lekérése";
 "Get the size of ${folder}" = "${folder} méretének lekérése";
 "Find the ${count} largest files in ${folder}" = "A(z) ${count} legnagyobb fájl keresése itt: ${folder}";
+
+/* Full Disk Access */
+"Apple Support" = "Apple-támogatás";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "Teljes hozzáféréssel a MacDirStat olvashatja és módosíthatja a védett fájlokat. Enélkül is végezhet vizsgálatot.";
+"In Privacy & Security, click **Full Disk Access**." = "Az Adatvédelem és biztonság lapon kattintson a **Teljes lemezhozzáférés** lehetőségre.";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "**Kattintson a + gombra** a lista alatt a fájlválasztó megnyitásához. Ha a MacDirStat már szerepel a listán, csak kapcsolja be.";
+"Drag this icon into the **Open** dialog, then click **Open**." = "Húzza ezt az ikont a **Megnyitás** ablakba, majd kattintson a **Megnyitás** gombra.";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "Ha a rendszer kéri, válassza a rendszervédelem megkerülését. Olvasson el minden lehetőséget, és mindegyiknél kattintson az OK gombra.";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "Kattintson a Teljes lemezhozzáférés bekapcsolása gombra. Szükség esetén azonosítsa magát, és kattintson a Beállítások módosítása gombra.";
+"Turn on MacDirStat and authenticate if asked." = "Kapcsolja be a MacDirStatot, és szükség esetén azonosítsa magát.";
+"Choose Quit & Reopen if prompted, then scan again." = "Ha a rendszer kéri, válassza a Kilépés és újranyitás lehetőséget, majd ismételje meg a vizsgálatot.";
+
+/* Welcome */
+"Welcome to MacDirStat" = "Üdvözli a MacDirStat!";
+"Get Started" = "Kezdés";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "Válasszon lemezt, mappát vagy felhőtárhelyet, és nézze meg, mi foglal helyet.";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "A nagyobb blokkok nagyobb fájlokat jelölnek. A nagyításhoz kattintson duplán egy blokkra.";
+"Find identical files even when their names differ." = "Keresse meg az azonos tartalmú fájlokat akkor is, ha a nevük eltér.";
+"Review files and see how much space you could free before deleting them." = "Törlés előtt nézze át a fájlokat, és ellenőrizze, mennyi helyet szabadíthat fel.";
+
+/* Reinstall */
+"Current version" = "Jelenlegi verzió";
+"Fresh Install…" = "Tiszta telepítés…";
+"Reinstall MacDirStat and erase its data?" = "Újratelepíti a MacDirStatot és törli az adatait?";
+"Erase and Reinstall" = "Törlés és újratelepítés";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "A MacDirStat újraindul, és törli a beállításait, gyorsítótárait, vizsgálati előzményeit, ütemezéseit, mentett kapcsolatait és a hozzájuk tartozó jelszavakat a Kulcskarikáról. A fájlok és az exportált jelentések megmaradnak.";
+"Finish the pending update or deletion first." = "Előbb fejezze be a frissítést vagy a törlést.";
+"This replaces the development build with the release app." = "A kiadott verzió felváltja a fejlesztői verziót.";

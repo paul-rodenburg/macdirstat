@@ -39,6 +39,7 @@
 "Results" = "Tulokset";
 "Tools" = "Työkalut";
 "Recent Scans" = "Viimeisimmät tarkistukset";
+"Remove from Recent Scans" = "Poista viimeisimmistä tarkistuksista";
 "Update Available" = "Päivitys saatavilla";
 "Settings" = "Asetukset";
 "All Files" = "Kaikki tiedostot";
@@ -602,3 +603,31 @@
 "Get the free space of ${disk}" = "Hae levyn ${disk} vapaa tila";
 "Get the size of ${folder}" = "Hae kansion ${folder} koko";
 "Find the ${count} largest files in ${folder}" = "Etsi ${count} suurinta tiedostoa kansiosta ${folder}";
+
+/* Full Disk Access */
+"Apple Support" = "Apple-tuki";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "Täydet oikeudet sallivat MacDirStatin lukea ja muuttaa suojattuja tiedostoja. Voit skannata myös ilman niitä.";
+"In Privacy & Security, click **Full Disk Access**." = "Klikkaa Tietosuoja ja suojaus ‑kohdassa **Levyn täydet käyttöoikeudet**.";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "**Klikkaa luettelon alla olevaa +‑painiketta** avataksesi tiedostonvalitsimen. Jos MacDirStat on jo luettelossa, laita se päälle.";
+"Drag this icon into the **Open** dialog, then click **Open**." = "Vedä tämä kuvake **Avaa**-ikkunaan ja klikkaa **Avaa**.";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "Valitse pyydettäessä Ohita järjestelmän suojaukset. Tarkista jokainen vaihtoehto ja klikkaa jokaisen kohdalla OK.";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "Klikkaa Laita levyn täydet käyttöoikeudet päälle. Tunnistaudu tarvittaessa ja klikkaa Muokkaa asetuksia.";
+"Turn on MacDirStat and authenticate if asked." = "Laita MacDirStat päälle ja tunnistaudu tarvittaessa.";
+"Choose Quit & Reopen if prompted, then scan again." = "Valitse pyydettäessä Lopeta ja avaa uudelleen ja skannaa sitten uudelleen.";
+
+/* Welcome */
+"Welcome to MacDirStat" = "Tervetuloa MacDirStatiin";
+"Get Started" = "Aloita";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "Valitse levy, kansio tai pilvitallennustila ja katso, mikä vie tilaa.";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "Suuremmat lohkot kuvaavat suurempia tiedostoja. Lähennä kaksoisklikkaamalla lohkoa.";
+"Find identical files even when their names differ." = "Löydä samansisältöiset tiedostot, vaikka niillä olisi eri nimet.";
+"Review files and see how much space you could free before deleting them." = "Tarkista tiedostot ennen poistamista ja katso, kuinka paljon tilaa voit vapauttaa.";
+
+/* Reinstall */
+"Current version" = "Nykyinen versio";
+"Fresh Install…" = "Puhdas asennus…";
+"Reinstall MacDirStat and erase its data?" = "Asennetaanko MacDirStat uudelleen ja poistetaanko sen tiedot?";
+"Erase and Reinstall" = "Poista ja asenna uudelleen";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "MacDirStat käynnistyy uudelleen ja poistaa asetuksensa, välimuistinsa, tarkistushistoriansa, ajastuksensa, tallennetut yhteydet ja niiden salasanat avainnipusta. Tiedostot ja viedyt raportit säilyvät.";
+"Finish the pending update or deletion first." = "Viimeistele päivitys tai poisto ensin.";
+"This replaces the development build with the release app." = "Julkaistu versio korvaa kehitysversion.";

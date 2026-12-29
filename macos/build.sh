@@ -169,7 +169,7 @@ notarize() {
     xcrun notarytool submit "$1" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
 }
 
-# Compile once. The local app has its own preferences and never installs updates.
+# Compile once. The local app has its own preferences and no automatic updater.
 if [[ "$mode" != --release ]]; then
     local_app="$staging/local/$app_name"
     mkdir "$staging/local"

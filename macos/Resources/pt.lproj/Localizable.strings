@@ -39,6 +39,7 @@
 "Results" = "Resultados";
 "Tools" = "Ferramentas";
 "Recent Scans" = "Análises recentes";
+"Remove from Recent Scans" = "Remover das análises recentes";
 "Update Available" = "Atualização disponível";
 "Settings" = "Ajustes";
 "All Files" = "Todos os arquivos";
@@ -602,3 +603,31 @@
 "Get the free space of ${disk}" = "Obter o espaço livre de ${disk}";
 "Get the size of ${folder}" = "Obter o tamanho de ${folder}";
 "Find the ${count} largest files in ${folder}" = "Buscar os ${count} maiores arquivos em ${folder}";
+
+/* Full Disk Access */
+"Apple Support" = "Suporte da Apple";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "O acesso total permite ao MacDirStat ler e alterar arquivos protegidos. Também é possível analisar sem ele.";
+"In Privacy & Security, click **Full Disk Access**." = "Em Privacidade e Segurança, clique em **Acesso Total ao Disco**.";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "**Clique em +** abaixo da lista para abrir a janela de seleção de arquivos. Se o MacDirStat já estiver na lista, basta ativá-lo.";
+"Drag this icon into the **Open** dialog, then click **Open**." = "Arraste este ícone para a janela **Abrir** e clique em **Abrir**.";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "Se solicitado, escolha “Ignorar Proteções do Sistema”. Revise cada opção e clique em OK em todas elas.";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "Clique em “Ativar Acesso Total ao Disco”. Se solicitado, autentique-se e clique em “Modificar Ajustes”.";
+"Turn on MacDirStat and authenticate if asked." = "Ative o MacDirStat e autentique-se se solicitado.";
+"Choose Quit & Reopen if prompted, then scan again." = "Se solicitado, escolha “Encerrar e Reabrir” e repita a análise.";
+
+/* Welcome */
+"Welcome to MacDirStat" = "Boas-vindas ao MacDirStat";
+"Get Started" = "Começar";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "Escolha um disco, uma pasta ou armazenamento na nuvem para ver o que ocupa espaço.";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "Blocos maiores representam arquivos maiores. Clique duas vezes em um bloco para ampliá-lo.";
+"Find identical files even when their names differ." = "Encontre arquivos idênticos mesmo que tenham nomes diferentes.";
+"Review files and see how much space you could free before deleting them." = "Confira os arquivos e veja quanto espaço você pode liberar antes de apagá-los.";
+
+/* Reinstall */
+"Current version" = "Versão atual";
+"Fresh Install…" = "Instalação limpa…";
+"Reinstall MacDirStat and erase its data?" = "Reinstalar o MacDirStat e apagar os dados do app?";
+"Erase and Reinstall" = "Apagar e reinstalar";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "O MacDirStat será reiniciado e apagará seus ajustes, caches, histórico de análises, agendamentos, conexões salvas e as respectivas senhas nas Chaves. Seus arquivos e relatórios exportados serão mantidos.";
+"Finish the pending update or deletion first." = "Conclua primeiro a atualização ou a exclusão pendente.";
+"This replaces the development build with the release app." = "A versão publicada substituirá a versão de desenvolvimento.";

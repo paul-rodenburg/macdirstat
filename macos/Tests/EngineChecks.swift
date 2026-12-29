@@ -26,6 +26,10 @@ import AppKit
         scanning(tree, base)
         layouts(tree)
         splitSizing()
+        guidePlacement()
+        welcome()
+        recentScans()
+        try freshInstall(work)
         try deviceScan(work)
         try hashes(work)
         analysis(tree, base)
@@ -176,6 +180,95 @@ import AppKit
             let file = nodes.first { $0.name == "a.jpg" }!
             let box = picture.outline(of: file)!.boundingBox
             if style != .sunburst { check(picture.node(atX: box.midX, y: box.midY) === file, "\(style) finds the file under the pointer") }
+        }
+    }
+
+    @MainActor static func welcome() {
+        let suite = "MacDirStat.WelcomeTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        check(WelcomeView.claimFirstLaunch(in: defaults), "first scan window gets the welcome sheet")
+        check(!WelcomeView.claimFirstLaunch(in: defaults), "another scan window skips the welcome sheet")
+        check(!WelcomeView.claimFirstLaunch(in: UserDefaults(suiteName: suite)!), "welcome choice persists")
+    }
+
+    @MainActor static func recentScans() {
+        let suite = "MacDirStat.RecentsTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = ["/one"], pair = ["/one", "/two"], other = ["/other/one"]
+        defaults.set([first, pair, other], forKey: "recents")
+        let recent = Recents(defaults: defaults)
+        recent.remove(pair)
+        check(recent.scans == [first, other], "remove only the selected set of locations")
+        check(Recents(defaults: defaults).scans == [first, other], "recent scan removal persists")
+        recent.add(pair)
+        recent.add(pair)
+        check(recent.scans == [pair, first, other], "rescanning restores a single shortcut")
+        for paths in [pair, first, other] { recent.remove(paths) }
+        check(Recents(defaults: defaults).scans.isEmpty, "remove the last recent scan")
+    }
+
+    static func freshInstall(_ work: String) throws {
+        let suite = "MacDirStat.InstallTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "hasSeenWelcome")
+        defaults.set([["/example"]], forKey: "recents")
+        let token = UUID().uuidString
+        check(!FreshInstall.consumeApproval(token, defaults: defaults, domain: suite), "no reset without approval")
+        FreshInstall.authorize(token, defaults: defaults)
+        check(!FreshInstall.consumeApproval(nil, defaults: defaults, domain: suite), "ordinary launch cannot reset the app")
+        check(!FreshInstall.consumeApproval(token, defaults: defaults, domain: suite), "expired approval is discarded")
+        FreshInstall.authorize(token, defaults: defaults)
+        check(FreshInstall.consumeApproval(token, defaults: defaults, domain: suite), "confirmed fresh install")
+        check(!FreshInstall.consumeApproval(token, defaults: defaults, domain: suite), "reset runs only once")
+
+        let library = URL(fileURLWithPath: work).appendingPathComponent("Library")
+        let manager = FileManager.default
+        let paths = ["Caches/" + suite, "Application Support/" + suite + "/History", "HTTPStorages/" + suite]
+        for path in paths {
+            let folder = library.appendingPathComponent(path)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("saved".utf8).write(to: folder.appendingPathComponent("data"))
+        }
+        let report = library.appendingPathComponent("report.csv")
+        let neighbor = library.appendingPathComponent("Caches/" + suite + ".other")
+        for url in [report, neighbor] { try Data("keep".utf8).write(to: url) }
+        try FreshInstall.clearData(in: library, defaults: defaults, domain: suite)
+        check(paths.allSatisfy { !manager.fileExists(atPath: library.appendingPathComponent($0).path) }, "fresh install clears only app data")
+        check([report, neighbor].allSatisfy { (try? Data(contentsOf: $0)) == Data("keep".utf8) }, "reports and other apps survive")
+        check(!defaults.bool(forKey: "hasSeenWelcome") && defaults.array(forKey: "recents") == nil, "reset includes onboarding and preferences")
+    }
+
+    static func guidePlacement() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 870)
+        let settings = CGRect(x: 350, y: 100, width: 740, height: 625)
+        let left = GuidePlacement(screen: screen, settings: settings, height: 570)
+        check(left.onLeft && left.frame.maxX == settings.minX - 12, "guide fits next to centered Settings")
+        let moved = settings.offsetBy(dx: -320, dy: 90)
+        let right = GuidePlacement(screen: screen, settings: moved, height: 570)
+        check(!right.onLeft && right.frame.minX == moved.maxX + 12, "guide uses the other side near the left edge")
+        // A standard Open sheet is wider than Settings but has less total area.
+        let dialog = CGRect(x: 280, y: 190, width: 880, height: 448)
+        func window(_ frame: CGRect, pid: pid_t = 42) -> [String: Any] {
+            [kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: 0,
+             kCGWindowBounds as String: frame.dictionaryRepresentation]
+        }
+        let windows = [window(screen, pid: 7), window(dialog), window(settings)]
+        let target = GuidePlacement.frontWindow(in: windows, pid: 42)
+        check(target == dialog, "the frontmost Open dialog takes priority over its larger parent")
+        let besideDialog = GuidePlacement(screen: screen, settings: target, height: 620)
+        check(left.frame.intersects(dialog) && !besideDialog.frame.intersects(dialog), "guide clears the Open dialog")
+        check(screen.contains(besideDialog.frame), "the guide fits in a narrow margin")
+        check(GuidePlacement.frontWindow(in: [window(settings)], pid: 42) == settings, "follow Settings when the dialog closes")
+        let other = CGRect(x: -1280, y: 900, width: 1280, height: 540)
+        let bounds = CGRect(x: -1100, y: -640, width: 740, height: 625)
+        let converted = GuidePlacement.settingsFrame(bounds, primaryHeight: 900)
+        check(converted.minX == -1100 && converted.maxY == 1540, "Settings on a secondary display")
+        for frame in [converted, nil] {
+            let panel = GuidePlacement(screen: other, settings: frame, height: 570)
+            check(other.contains(panel.frame), "guide stays visible on short displays and during launch")
         }
     }
 

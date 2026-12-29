@@ -105,8 +105,8 @@ struct PaneView: View {
                 Text("MacDirStat compares the full contents of files with the same size. It skips files that are only in the cloud.")
             } actions: {
                 VStack {
-                    MinimumSizePicker()
-                    HashPicker()
+                    MinimumSizePicker().fixedSize()
+                    HashPicker().fixedSize()
                 }
                 Button("Find Duplicates") { session.findDuplicates() }.buttonStyle(.glassProminent).disabled(!session.idle)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -119,7 +119,7 @@ struct HashPicker: View {
     var body: some View {
         Picker("Duplicate hash", selection: $algorithm) {
             ForEach(DuplicateHash.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
-        }.fixedSize()
+        }
     }
 }
 
@@ -133,7 +133,7 @@ struct MinimumSizePicker: View {
             Text("1 MB").tag(1000)
             Text("10 MB").tag(10_000)
             Text("100 MB").tag(100_000)
-        }.fixedSize()
+        }
     }
 }
 

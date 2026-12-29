@@ -103,7 +103,8 @@ struct CloudCredentials: Codable, Equatable {
         guard status == errSecSuccess else { throw AppError(String(localized: "The password could not be saved in the Keychain.") + " " + (SecCopyErrorMessageString(status, nil) as String? ?? "")) }
     }
 
-    static func forget(_ target: CloudTarget) { SecItemDelete(query(target) as CFDictionary) }
+    @discardableResult
+    static func forget(_ target: CloudTarget) -> OSStatus { SecItemDelete(query(target) as CFDictionary) }
 }
 
 // Lists the files on a server. It only reads names, sizes and dates and never downloads or changes a file.

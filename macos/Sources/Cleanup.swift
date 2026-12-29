@@ -135,16 +135,3 @@ enum Cleanup {
         return count
     }
 }
-
-enum DiskAccess {
-    // macOS has no API for this. The file only opens with Full Disk Access.
-    static var isGranted: Bool {
-        let descriptor = open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
-        if descriptor >= 0 { close(descriptor) }
-        return descriptor >= 0
-    }
-
-    @MainActor static func openSettings() {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")!)
-    }
-}

@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import SwiftUI
 
 enum LaunchRecovery {
@@ -34,7 +33,6 @@ struct MacRelease: Decodable, Identifiable {
     var build: String? {
         assets.lazy.compactMap { $0.name.wholeMatch(of: /MacDirStat-(\d+\.\d+\.\d+)-macOS\.dmg/).map { String($0.1) } }.first
     }
-    var link: URL { Updates.releases.appendingPathComponent("tag/" + id) }
     var files: URL { Updates.releases.appendingPathComponent("download/" + id) }
     var feed: URL { files.appendingPathComponent("appcast.xml") }
 
@@ -67,68 +65,22 @@ struct MacRelease: Decodable, Identifiable {
         }
     }
 
-    // Replaces the installed app. Only an image signed with this app's release key is opened.
-    func install(over installed: URL) async throws {
-        guard let build, let key = Bundle.main.infoDictionary?["SUPublicEDKey"] as? String, let keyData = Data(base64Encoded: key) else {
-            throw AppError(String(localized: "This version can’t be restored from the app. Download its installer from GitHub."))
-        }
-        // Outside Applications the app can run from the disk image or a temporary read-only copy.
-        let manager = FileManager.default
-        guard !installed.path.contains("/AppTranslocation/"), manager.isWritableFile(atPath: installed.deletingLastPathComponent().path) else {
-            throw AppError(String(localized: "Move MacDirStat to the Applications folder first."))
-        }
-        func fetched(_ response: URLResponse) throws {
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                throw AppError(String(localized: "Couldn’t get this version from GitHub. Check your internet connection and try again."))
-            }
-        }
-        let (xml, feedResponse) = try await URLSession.shared.data(from: feed)
-        try fetched(feedResponse)
-        let (download, response) = try await URLSession.shared.download(from: files.appendingPathComponent("MacDirStat-\(build)-macOS.dmg"))
-        defer { try? manager.removeItem(at: download) }
-        try fetched(response)
-        guard let match = String(decoding: xml, as: UTF8.self).firstMatch(of: /sparkle:edSignature="([A-Za-z0-9+\/=]+)"/),
-              let signature = Data(base64Encoded: String(match.1)),
-              try Curve25519.Signing.PublicKey(rawRepresentation: keyData).isValidSignature(signature, for: Data(contentsOf: download, options: .mappedIfSafe)) else {
-            throw AppError(String(localized: "Could not verify this version."))
-        }
-        let stage = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: installed, create: true)
-        defer { try? manager.removeItem(at: stage) }
-        let image = stage.appendingPathComponent("update.dmg"), volume = stage.appendingPathComponent("volume")
-        let app = stage.appendingPathComponent(installed.lastPathComponent)
-        try manager.moveItem(at: download, to: image)
-        func tool(_ path: String, _ arguments: String...) throws {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { throw AppError(String(localized: "Could not verify this version.")) }
-        }
-        try tool("/usr/bin/hdiutil", "attach", image.path, "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", volume.path)
-        do {
-            defer { try? tool("/usr/bin/hdiutil", "detach", volume.path, "-force") }
-            try tool("/usr/bin/ditto", volume.appendingPathComponent("MacDirStat.app").path, app.path)
-        }
-        try tool("/usr/bin/codesign", "--verify", "--deep", "--strict", app.path)
-        // Read the property list directly. Bundle caches what it loaded from the same path.
-        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
-        guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier, info?["CFBundleVersion"] as? String == build else {
-            throw AppError(String(localized: "Could not verify this version."))
-        }
-        try Task.checkCancellation()
-        _ = try manager.replaceItemAt(installed, withItemAt: app, options: .usingNewMetadataOnly)
+    var image: URL? {
+        guard let build else { return nil }
+        return files.appendingPathComponent("MacDirStat-\(build)-macOS.dmg")
     }
 
     // Opens the replaced app after this process has quit.
-    @MainActor static func relaunch(_ app: URL) throws {
+    @MainActor static func relaunch(_ app: URL, fresh: Bool) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$2\"", "sh",
-                             String(ProcessInfo.processInfo.processIdentifier), app.path]
+        var arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; shift; exec /usr/bin/open -n \"$@\"", "sh",
+                         String(ProcessInfo.processInfo.processIdentifier), app.path]
+        let token = UUID().uuidString
+        if fresh { arguments += ["--env", FreshInstall.environmentKey + "=" + token] }
+        process.arguments = arguments
         try process.run()
+        if fresh { FreshInstall.authorize(token) }
         // The open sheet would block quitting.
         for window in NSApp.windows { window.preventsApplicationTerminationWhenModal = false }
         NSApp.terminate(nil)
@@ -139,56 +91,97 @@ struct VersionBrowser: View {
     let updates: Updates
     @Environment(\.dismiss) private var dismiss
     @State private var versions = [MacRelease]()
+    // A nil selection always represents the installed build, even offline.
     @State private var selection: String?
     @State private var message = ""
     @State private var loading = true
     @State private var task: Task<Void, Never>?
+    @State private var confirmFresh = false
+
+    private var earlier: [MacRelease] { versions.filter { $0.build.map { MacRelease.older($0, MacRelease.current) } == true } }
+    private var selected: MacRelease? { versions.first { $0.id == selection } }
+    private var busy: Bool { task != nil || loading }
+    private var blocked: Bool { DeletionQueue.shared.running || updates.pendingInstall }
+    private var warning: String {
+        String(localized: "MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk.")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Earlier Versions").font(.title2.bold())
-            if let current = versions.first(where: { $0.id == selection }) {
-                Picker("Version", selection: $selection) {
-                    ForEach(versions) { item in
-                        Text((item.build ?? item.id) + (item.prerelease ? " · Prerelease" : "") + " · " + (item.published_at.map { String($0.prefix(10)) } ?? "")).tag(Optional(item.id))
-                    }
-                }.disabled(task != nil)
-                ScrollView { MarkdownText(current.body ?? "").frame(maxWidth: .infinity, alignment: .leading) }
-                if updates.supportsInstallation {
-                    Text("MacDirStat downloads this version and restarts. Open scans close. Automatic updates are turned off so it stays installed.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(String(localized: "Earlier Versions")).font(.title2.bold())
+            Picker(String(localized: "Version"), selection: $selection) {
+                Text(MacRelease.current + " · " + String(localized: "Current version")).tag(String?.none)
+                ForEach(earlier) { item in
+                    Text((item.build ?? item.id) + (item.prerelease ? " · Prerelease" : "") + " · " + (item.published_at.map { String($0.prefix(10)) } ?? "")).tag(Optional(item.id))
                 }
-            } else { Spacer() }
-            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+            }.disabled(busy)
+            ScrollView {
+                MarkdownText(selected?.body ?? (selection == nil ? VersionNote.history().first?.markdown : nil) ?? "")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                if selection == nil {
+                    Text(warning)
+                } else {
+                    if VersionInstaller.isDevelopment {
+                        Text(String(localized: "This replaces the development build with the release app.")).bold()
+                    }
+                    Text(String(localized: "MacDirStat downloads this version and restarts. Open scans close. Automatic updates are turned off so it stays installed."))
+                }
+            }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if blocked {
+                Text(String(localized: "Finish the pending update or deletion first.")).foregroundStyle(.secondary)
+            } else if !message.isEmpty {
+                Text(message).foregroundStyle(.secondary)
+            }
             HStack {
-                if task != nil || loading { ProgressView().controlSize(.small) }
+                if busy { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Close") { task?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
-                if let current = versions.first(where: { $0.id == selection }) {
-                    if updates.supportsInstallation { Button("Restore") { restore(current) }.keyboardShortcut(.defaultAction).disabled(task != nil) }
-                    else { Link("Open on GitHub", destination: current.link) }
+                Button(String(localized: "Close")) { task?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                if let selected {
+                    Button(String(localized: "Restore")) { install(selected, fresh: false) }.keyboardShortcut(.defaultAction).disabled(busy || blocked)
+                } else {
+                    Button(String(localized: "Fresh Install…"), role: .destructive) { confirmFresh = true }.disabled(busy || blocked)
                 }
             }
         }
-        .padding(22).frame(width: 520, height: 420)
+        .padding(22).frame(width: 520, height: 440)
+        .onDisappear { task?.cancel() }
+        .alert(String(localized: "Reinstall MacDirStat and erase its data?"), isPresented: $confirmFresh) {
+            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(String(localized: "Erase and Reinstall"), role: .destructive) {
+                // A development build can have the same version as a published
+                // release but has a different identity and its own preferences.
+                let current = VersionInstaller.isDevelopment ? nil : versions.first { $0.build == MacRelease.current }
+                install(current, fresh: true)
+            }
+        } message: { Text(warning) }
         .task {
             defer { loading = false }
             do {
-                versions = try await MacRelease.list().filter { MacRelease.older($0.build!, MacRelease.current) }
-                selection = versions.first?.id
+                versions = try await MacRelease.list()
+                selection = earlier.first?.id
                 if selection == nil { message = String(localized: "No earlier versions were found on GitHub.") }
             } catch { message = error.localizedDescription }
         }
     }
 
-    private func restore(_ release: MacRelease) {
-        message = ""
+    private func install(_ release: MacRelease?, fresh: Bool) {
+        guard !busy, !blocked else { return }
+        message = release == nil ? String(localized: "Verifying and preparing update…") : String(localized: "Downloading update…")
         task = Task {
             defer { task = nil }
             do {
-                try await release.install(over: Bundle.main.bundleURL)
-                updates.setAutomatic(false)
-                try MacRelease.relaunch(Bundle.main.bundleURL)
+                let app = Bundle.main.bundleURL
+                let installer = try VersionInstaller()
+                let staged = try await installer.prepare(over: app, feed: release?.feed, image: release?.image,
+                                                         build: release?.build ?? MacRelease.current)
+                defer { staged.cleanUp() }
+                try Task.checkCancellation()
+                guard !blocked else { message = ""; return }
+                try staged.replace(app)
+                if !fresh { updates.disableAfterRestore() }
+                try MacRelease.relaunch(app, fresh: fresh)
             } catch { message = error.localizedDescription }
         }
     }

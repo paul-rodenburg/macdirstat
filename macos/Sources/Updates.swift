@@ -48,7 +48,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     private var cancelDownloadOrCheck: (() -> Void)?
     private var expected: UInt64 = 0
     private var received: UInt64 = 0
-    private var pendingInstall = false
+    private(set) var pendingInstall = false
     private var startupCheck = false
     @ObservationIgnored private var feed: String?
 
@@ -96,6 +96,18 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         if !enabled && startupCheck { cancelDownloadOrCheck?() }
         if !working && action == nil {
             status = enabled ? String(localized: "Automatic updates are enabled.") : String(localized: "Automatic updates are off.")
+        }
+    }
+
+    func disableAfterRestore() {
+        if updater != nil {
+            setAutomatic(false)
+        } else {
+            // A manual restore from a local build switches to the release app's
+            // preference domain. Prevent the older build from updating on launch.
+            let defaults = UserDefaults(suiteName: VersionInstaller.releaseID)
+            defaults?.set(false, forKey: "SUEnableAutomaticChecks")
+            defaults?.set(false, forKey: "SUAutomaticallyUpdate")
         }
     }
 

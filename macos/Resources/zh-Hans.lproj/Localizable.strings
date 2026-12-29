@@ -39,6 +39,7 @@
 "Results" = "结果";
 "Tools" = "工具";
 "Recent Scans" = "最近扫描";
+"Remove from Recent Scans" = "从最近扫描中移除";
 "Update Available" = "有可用更新";
 "Settings" = "设置";
 "All Files" = "所有文件";
@@ -602,3 +603,31 @@
 "Get the free space of ${disk}" = "获取${disk}的可用空间";
 "Get the size of ${folder}" = "获取${folder}的大小";
 "Find the ${count} largest files in ${folder}" = "在${folder}中查找最大的${count}个文件";
+
+/* Full Disk Access */
+"Apple Support" = "Apple 支持";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "完全访问权限允许 MacDirStat 读取和更改受保护的文件。你也可以在不授权的情况下扫描。";
+"In Privacy & Security, click **Full Disk Access**." = "在“隐私与安全性”中点按“**完全磁盘访问权限**”。";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "点按列表下方的“**+**”以打开文件选择窗口。如果列表中已有 MacDirStat，直接打开旁边的开关即可。";
+"Drag this icon into the **Open** dialog, then click **Open**." = "将此图标拖移到“**打开**”对话框中，然后点按“**打开**”。";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "如有提示，请选择“绕过系统保护”。逐项查看并为每一项点按“好”（OK）。";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "点按“打开完全磁盘访问权限”。如有提示，请验证身份并点按“修改设置”。";
+"Turn on MacDirStat and authenticate if asked." = "打开 MacDirStat 的开关，如有提示，请验证身份。";
+"Choose Quit & Reopen if prompted, then scan again." = "如有提示，请选择“退出并重新打开”，然后重新扫描。";
+
+/* Welcome */
+"Welcome to MacDirStat" = "欢迎使用 MacDirStat";
+"Get Started" = "开始使用";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "选择磁盘、文件夹或云存储，查看哪些内容占用了空间。";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "色块越大，文件越大。连按色块即可放大。";
+"Find identical files even when their names differ." = "即使文件名不同，也能找到内容相同的文件。";
+"Review files and see how much space you could free before deleting them." = "删除前先检查文件，看看可以释放多少空间。";
+
+/* Reinstall */
+"Current version" = "当前版本";
+"Fresh Install…" = "全新安装…";
+"Reinstall MacDirStat and erase its data?" = "重新安装 MacDirStat 并抹掉其数据？";
+"Erase and Reinstall" = "抹掉并重新安装";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "MacDirStat 将重新启动并清除其设置、缓存、扫描历史记录、计划、已存储的连接及其在钥匙串中的密码。你的文件和导出的报告将保留在磁盘上。";
+"Finish the pending update or deletion first." = "请先完成待处理的更新或删除操作。";
+"This replaces the development build with the release app." = "开发版将被已发布的版本替换。";

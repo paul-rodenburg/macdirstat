@@ -39,6 +39,7 @@
 "Results" = "Rezultati";
 "Tools" = "Orodja";
 "Recent Scans" = "Nedavni pregledi";
+"Remove from Recent Scans" = "Odstrani iz nedavnih pregledov";
 "Update Available" = "Na voljo je posodobitev";
 "Settings" = "Nastavitve";
 "All Files" = "Vse datoteke";
@@ -618,3 +619,31 @@
 "findings|few" = "ugotovitve";
 "apps|two" = "aplikaciji";
 "apps|few" = "aplikacije";
+
+/* Full Disk Access */
+"Apple Support" = "Podpora Apple";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "S polnim dostopom lahko MacDirStat bere in spreminja zaščitene datoteke. Pregled je mogoč tudi brez njega.";
+"In Privacy & Security, click **Full Disk Access**." = "V razdelku Zasebnost in varnost kliknite **Poln dostop do diska**.";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "**Kliknite +** pod seznamom, da odprete okno za izbiro datoteke. Če je MacDirStat že na seznamu, ga samo vklopite.";
+"Drag this icon into the **Open** dialog, then click **Open**." = "Povlecite to ikono v pogovorno okno **Odpri** in kliknite **Odpri**.";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "Če se prikaže poziv, izberite možnost za obhod zaščite sistema. Preglejte vsako možnost in pri vsaki kliknite V redu (OK).";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "Kliknite Vklopi poln dostop do diska. Po potrebi potrdite identiteto in kliknite Spremeni nastavitve.";
+"Turn on MacDirStat and authenticate if asked." = "Vklopite MacDirStat in po potrebi potrdite identiteto.";
+"Choose Quit & Reopen if prompted, then scan again." = "Če se prikaže poziv, izberite Zapri in znova odpri, nato ponovite pregled.";
+
+/* Welcome */
+"Welcome to MacDirStat" = "Dobrodošli v MacDirStat";
+"Get Started" = "Začni";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "Izberite disk, mapo ali shrambo v oblaku in preverite, kaj zaseda prostor.";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "Večji bloki predstavljajo večje datoteke. Dvokliknite blok, da ga povečate.";
+"Find identical files even when their names differ." = "Poiščite enake datoteke, tudi če imajo različna imena.";
+"Review files and see how much space you could free before deleting them." = "Pred brisanjem preglejte datoteke in preverite, koliko prostora lahko sprostite.";
+
+/* Reinstall */
+"Current version" = "Trenutna različica";
+"Fresh Install…" = "Čista namestitev…";
+"Reinstall MacDirStat and erase its data?" = "Želite znova namestiti MacDirStat in izbrisati njegove podatke?";
+"Erase and Reinstall" = "Izbriši in znova namesti";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "MacDirStat se bo znova zagnal in izbrisal svoje nastavitve, predpomnilnike, zgodovino pregledov, urnike, shranjene povezave in njihova gesla v verigi ključev. Datoteke in izvožena poročila bodo ostali na disku.";
+"Finish the pending update or deletion first." = "Najprej dokončajte posodobitev ali brisanje.";
+"This replaces the development build with the release app." = "Objavljena različica bo zamenjala razvojno različico.";

@@ -39,6 +39,7 @@
 "Results" = "Sonuçlar";
 "Tools" = "Araçlar";
 "Recent Scans" = "Son Taramalar";
+"Remove from Recent Scans" = "Son Taramalar’dan Kaldır";
 "Update Available" = "Güncelleme Var";
 "Settings" = "Ayarlar";
 "All Files" = "Tüm Dosyalar";
@@ -602,3 +603,31 @@
 "Get the free space of ${disk}" = "Boş alanı al: ${disk}";
 "Get the size of ${folder}" = "Boyutu al: ${folder}";
 "Find the ${count} largest files in ${folder}" = "En büyük ${count} dosyayı bul: ${folder}";
+
+/* Full Disk Access */
+"Apple Support" = "Apple Destek";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "Tam erişim, MacDirStat’ın korunan dosyaları okumasına ve değiştirmesine izin verir. Bu izin olmadan da tarama yapabilirsiniz.";
+"In Privacy & Security, click **Full Disk Access**." = "Gizlilik ve Güvenlik bölümünde **Tam Disk Erişimi** seçeneğini tıklayın.";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "Dosya seçiciyi açmak için listenin altındaki **+ düğmesini tıklayın**. MacDirStat zaten listedeyse yanındaki anahtarı açın.";
+"Drag this icon into the **Open** dialog, then click **Open**." = "Bu simgeyi **Aç** penceresine sürükleyin ve **Aç** düğmesini tıklayın.";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "Sorulursa Sistem Korumalarını Atla’yı seçin. Her seçeneği inceleyin ve hepsi için Tamam’a (OK) tıklayın.";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "Tam Disk Erişimini Aç’a tıklayın. İstenirse kimliğinizi doğrulayın ve Ayarları Değiştir’e tıklayın.";
+"Turn on MacDirStat and authenticate if asked." = "MacDirStat’ı açın ve istenirse kimliğinizi doğrulayın.";
+"Choose Quit & Reopen if prompted, then scan again." = "Sorulursa Çık ve Yeniden Aç’ı seçin, ardından tekrar tarayın.";
+
+/* Welcome */
+"Welcome to MacDirStat" = "MacDirStat’a hoş geldiniz";
+"Get Started" = "Başlayın";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "Nelerin yer kapladığını görmek için bir disk, klasör veya bulut depolama alanı seçin.";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "Daha büyük bloklar daha büyük dosyaları gösterir. Yakınlaştırmak için bir bloğu çift tıklayın.";
+"Find identical files even when their names differ." = "Adları farklı olsa bile aynı içeriğe sahip dosyaları bulun.";
+"Review files and see how much space you could free before deleting them." = "Dosyaları silmeden önce gözden geçirin ve ne kadar yer açabileceğinizi görün.";
+
+/* Reinstall */
+"Current version" = "Mevcut sürüm";
+"Fresh Install…" = "Temiz Kurulum…";
+"Reinstall MacDirStat and erase its data?" = "MacDirStat yeniden kurulsun ve uygulama verileri silinsin mi?";
+"Erase and Reinstall" = "Sil ve Yeniden Kur";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "MacDirStat yeniden başlatılır. Ayarları, önbellekleri, tarama geçmişi, zamanlamaları, kayıtlı bağlantıları ve bunların Anahtar Zinciri’ndeki parolaları silinir. Dosyalarınız ve dışa aktarılan raporlarınız korunur.";
+"Finish the pending update or deletion first." = "Önce bekleyen güncelleme veya silme işlemini tamamlayın.";
+"This replaces the development build with the release app." = "Geliştirme sürümü, yayımlanan sürümle değiştirilir.";

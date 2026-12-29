@@ -21,6 +21,7 @@ struct WorkspaceView: View {
     @State private var session = Session()
     let request: ScanRequest?
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(Updates.self) private var updates
     @AppStorage("inspector") private var inspector = true
     @AppStorage("graphPosition") private var position = GraphPosition.below
@@ -71,6 +72,7 @@ struct WorkspaceView: View {
         .quickLookPreview($session.previewURL, in: session.previewURL == nil ? [] : session.real.prefix(100).map(\.url))
         .sheet(item: $session.sheet) { sheet in
             switch sheet {
+            case .welcome: WelcomeView(firstLaunch: true)
             case .device: DevicePicker(session: session)
             case .cloud: CloudSheet(session: session)
             case .search: SearchSheet(session: session)
@@ -92,6 +94,12 @@ struct WorkspaceView: View {
             if let request, !request.paths.isEmpty { session.scan(request.paths) } else { Router.shared.openPending(in: session) }
         }
         .onDisappear { Router.shared.remove(session); session.discard() }
+        .onChange(of: scenePhase, initial: true) {
+            guard scenePhase == .active, !Background.quiet, !updates.recovery,
+                  request?.paths.isEmpty != false, session.isBlank, session.activity == nil,
+                  session.sheet == nil, session.error == nil, WelcomeView.claimFirstLaunch() else { return }
+            session.sheet = .welcome
+        }
     }
 
     private var subtitle: String {
@@ -162,9 +170,9 @@ struct WorkspaceView: View {
                     : String(localized: "Read-only MTP scan. Sizes are file lengths reported by the device.")) { dismissedNotice = true }
             } else if tree.incomplete {
                 NoticeBar(icon: "exclamationmark.triangle.fill", text: String(localized: "This scan was stopped early, so sizes are too low."), action: tree.imported ? nil : (String(localized: "Scan Again"), { session.rescan() })) { dismissedNotice = true }
-            } else if tree.unreadable > 0, !tree.imported, !DiskAccess.isGranted {
+            } else if tree.unreadable > 0, !tree.imported, !DiskAccess.shared.isGranted {
                 NoticeBar(icon: "lock.fill", text: String(localized: "\(Format.count(tree.unreadable, "item")) couldn’t be read. Give MacDirStat Full Disk Access to include them."),
-                          action: (String(localized: "Open Settings…"), { DiskAccess.openSettings() })) { dismissedNotice = true }
+                          action: (String(localized: "Open Settings…"), { DiskAccess.shared.showGuide() })) { dismissedNotice = true }
             }
         }
     }
@@ -235,7 +243,7 @@ struct Sidebar: View {
     @Bindable var session: Session
     @Environment(\.openWindow) private var openWindow
     @Environment(Updates.self) private var updates
-    @State private var recents = Recents.load()
+    private let recents = Recents.shared
     private var selected: String { session.tool?.rawValue ?? (session.phase != .start ? session.pane.rawValue : "start") }
 
     var body: some View {
@@ -265,13 +273,10 @@ struct Sidebar: View {
                     Label("Deletion Queue", systemImage: "trash").badge(DeletionQueue.shared.review.count).tag("queue")
                 }
             }
-            if session.phase == .start, !recents.isEmpty {
+            if session.phase == .start, !recents.scans.isEmpty {
                 Section("Recent Scans") {
-                    ForEach(recents, id: \.self) { paths in
-                        Button { session.scan(paths) } label: {
-                            Label(paths.map(Self.name).joined(separator: ", "), systemImage: paths.count == 1 && Volumes.space(paths[0]) != nil ? "internaldrive" : "folder").lineLimit(1)
-                        }
-                        .buttonStyle(.plain).help(paths.joined(separator: "\n"))
+                    ForEach(recents.scans, id: \.self) { paths in
+                        RecentScanRow(paths: paths, scan: { session.scan(paths) }, remove: { recents.remove(paths) })
                     }
                 }
             }
@@ -283,7 +288,6 @@ struct Sidebar: View {
                 session.highlighted = selected
             }
         }
-        .onChange(of: session.phase) { recents = Recents.load() }
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
                 if updates.found {
@@ -294,8 +298,6 @@ struct Sidebar: View {
             }.padding().frame(maxWidth: .infinity, alignment: .leading)
         }
     }
-
-    static func name(_ path: String) -> String { FileManager.default.displayName(atPath: path) }
 
     private func row(_ pane: Pane) -> some View {
         Label(LocalizedStringKey(pane.rawValue), systemImage: pane.icon).badge(badge(pane)).tag(pane.rawValue)
@@ -311,6 +313,35 @@ struct Sidebar: View {
         case .unused: session.unused?.count ?? 0
         default: 0
         }
+    }
+}
+
+private struct RecentScanRow: View {
+    let paths: [String]
+    let scan: () -> Void
+    let remove: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: scan) {
+                Label(paths.map { FileManager.default.displayName(atPath: $0) }.joined(separator: ", "),
+                      systemImage: paths.count == 1 && Volumes.space(paths[0]) != nil ? "internaldrive" : "folder")
+                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+            }
+            .help(paths.joined(separator: "\n"))
+            .accessibilityAction(named: Text("Remove from Recent Scans"), remove)
+
+            if hovering {
+                Button(action: remove) {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20).contentShape(.rect)
+                }
+                .accessibilityLabel("Remove from Recent Scans").help("Remove from Recent Scans")
+            }
+        }
+        .buttonStyle(.plain).frame(minHeight: 20).contentShape(.rect)
+        .onHover { hovering = $0 }
     }
 }
 

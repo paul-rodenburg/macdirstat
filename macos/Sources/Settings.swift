@@ -52,6 +52,7 @@ struct SettingsItem: Identifiable, Hashable {
 
     static let all: [SettingsItem] = [
         .init(tab: .general, title: "Language"),
+        .init(tab: .general, title: "Welcome to MacDirStat", more: ["Onboarding", "Get Started"]),
         .init(tab: .general, title: "Measure by", more: ["Sizes", "Size on disk", "File size"]),
         .init(tab: .general, title: "Show free space"),
         .init(tab: .general, title: "Show unknown space", more: ["Snapshots, other volumes in the same container and items that can’t be read."]),
@@ -190,8 +191,8 @@ struct SettingsView: View {
     @State private var search = ""
     @State private var scrolled = false
     @State private var notes = false
+    @State private var welcome = false
     @State private var versions = false
-    @State private var fullAccess = DiskAccess.isGranted
     @State private var finderMenu = FIFinderSyncController.isExtensionEnabled
 
     var body: some View {
@@ -234,11 +235,11 @@ struct SettingsView: View {
         }
         .frame(minWidth: 700, minHeight: 480)
         .sheet(isPresented: $notes) { ReleaseNotes(update: updates.note) }
+        .sheet(isPresented: $welcome) { WelcomeView() }
         .sheet(isPresented: $versions, onDismiss: { updates.recovery = false }) { VersionBrowser(updates: updates) }
         .onChange(of: updates.recovery, initial: true) { if updates.recovery { versions = true } }
         .onChange(of: cleanups) { CustomCleanup.save(cleanups) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            fullAccess = DiskAccess.isGranted
             finderMenu = FIFinderSyncController.isExtensionEnabled
         }
     }
@@ -264,7 +265,12 @@ struct SettingsView: View {
     @ViewBuilder private var page: some View {
         switch navigation.tab {
         case .general:
-            Section { LanguagePicker().setting("Language") }
+            Section {
+                LanguagePicker().setting("Language")
+                LabeledContent("Welcome to MacDirStat") {
+                    Button("Show") { welcome = true }
+                }.setting("Welcome to MacDirStat")
+            }
             Section("Sizes") {
                 Picker("Measure by", selection: $logical) {
                     Text("Size on disk").tag(false)
@@ -283,7 +289,7 @@ struct SettingsView: View {
             }
             Section {
                 LabeledContent {
-                    if fullAccess { Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green) } else { Button("Open Settings…", action: DiskAccess.openSettings) }
+                    if DiskAccess.shared.isGranted { Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green) } else { Button("Open Settings…", action: DiskAccess.shared.showGuide) }
                 } label: {
                     Text("Full Disk Access")
                     Text("Lets scans include Mail, Photos and other protected folders.")

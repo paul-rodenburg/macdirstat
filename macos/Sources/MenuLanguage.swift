@@ -31,13 +31,19 @@ final class MenuLanguage: NSObject {
     }
 
     func apply() {
-        if let menu = NSApp.mainMenu { translate(menu) }
+        guard !changing, let menu = NSApp.mainMenu else { return }
+        changing = true
+        defer { changing = false }
+        translate(menu)
     }
 
     // SwiftUI puts its own titles back each time a menu opens, so those change right away.
     // It also builds new menus apart from the menu bar and then swaps them in, so everything is checked once more after that.
     @objc private func updated(_ notification: Notification) {
         guard !changing, !tables.isEmpty || Localization.shared.state.code != launch else { return }
+        // AppKit can post more notifications while validating a submenu.
+        changing = true
+        defer { changing = false }
         if let menu = notification.object as? NSMenu, let index = notification.userInfo?["NSMenuItemIndex"] as? Int, menu.items.indices.contains(index) {
             var top = menu
             while let parent = top.supermenu { top = parent }
@@ -74,17 +80,13 @@ final class MenuLanguage: NSObject {
         // The Window menu also lists open windows, which have the names of folders.
         guard !item.isSeparatorItem, item.action != #selector(NSWindow.makeKeyAndOrderFront(_:)) else { return }
         if let title = text(item.title), title != item.title {
-            changing = true
             item.title = title
-            changing = false
-        }
-        // SwiftUI gives VoiceOver a title of its own that doesn't follow the visible one.
-        // Only this older call replaces it, and Swift would warn about its age.
-        if item.accessibilityTitle() != item.title {
-            _ = item.perform(NSSelectorFromString("accessibilitySetOverrideValue:forAttribute:"), with: item.title, with: NSAccessibility.Attribute.title)
+            // Reading accessibilityTitle() can open the menu for inspection and
+            // recursively revalidate it. Update VoiceOver with the translated title directly.
+            _ = item.perform(NSSelectorFromString("accessibilitySetOverrideValue:forAttribute:"), with: title, with: NSAccessibility.Attribute.title)
         }
         if let menu = item.submenu {
-            menu.title = item.title
+            if menu.title != item.title { menu.title = item.title }
             translate(menu)
         }
     }

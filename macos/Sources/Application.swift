@@ -115,6 +115,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 enum Main {
     static func main() {
+        do {
+            try FreshInstall.finishIfRequested()
+        } catch {
+            let _ = NSApplication.shared
+            NSAlert(error: error).runModal()
+        }
         UserDefaults.standard.register(defaults: Preferences.defaults)
         Background.quiet = CommandLine.arguments.contains("--background")
         if !Background.quiet, let status = CommandLineTool.run(Array(CommandLine.arguments.dropFirst())) { exit(status) }
@@ -127,11 +133,10 @@ struct MacDirStatApp: App {
     @AppStorage("theme") private var theme = "System"
     @AppStorage("menuBar") private var menuBar = false
     private let updates = Updates.shared
-    private let localization = Localization.shared
 
     var body: some Scene {
         WindowGroup(for: ScanRequest.self) { $request in
-            WorkspaceView(request: request).modifier(LanguageEnvironment(state: localization.state)).environment(updates).modifier(RecoveryOpener())
+            WorkspaceView(request: request).modifier(LanguageEnvironment()).environment(updates).modifier(RecoveryOpener())
                 .onChange(of: theme, initial: true) {
                     NSApp.appearance = theme == "Light" ? NSAppearance(named: .aqua) : theme == "Dark" ? NSAppearance(named: .darkAqua) : nil
                 }
@@ -143,17 +148,17 @@ struct MacDirStatApp: App {
         .handlesExternalEvents(matching: [])
         .commands { AppCommands() }
 
-        MenuBarExtra(isInserted: $menuBar) { MenuBarView().modifier(LanguageEnvironment(state: localization.state)) } label: { MenuBarLabel() }
+        MenuBarExtra(isInserted: $menuBar) { MenuBarView().modifier(LanguageEnvironment()) } label: { MenuBarLabel() }
             .menuBarExtraStyle(.window)
 
-        Window("Settings", id: "settings") { SettingsView().modifier(LanguageEnvironment(state: localization.state)) }
+        Window("Settings", id: "settings") { SettingsView().modifier(LanguageEnvironment()) }
             .defaultSize(width: 740, height: 620)
             .restorationBehavior(.disabled)
             .defaultLaunchBehavior(.suppressed)
             .handlesExternalEvents(matching: [])
             .commandsRemoved()
 
-        Window("About MacDirStat", id: "about") { AboutView().modifier(LanguageEnvironment(state: localization.state)) }
+        Window("About MacDirStat", id: "about") { AboutView().modifier(LanguageEnvironment()) }
             .windowResizability(.contentSize)
             .restorationBehavior(.disabled)
             .defaultLaunchBehavior(.suppressed)
@@ -251,6 +256,8 @@ struct AppCommands: Commands {
             Button("Storage Settings…") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!) }
         }
         CommandGroup(replacing: .help) {
+            Button("Full Disk Access", action: DiskAccess.shared.showGuide)
+            Divider()
             Link("MacDirStat on GitHub", destination: Updates.project)
             Link("WinDirStat Website", destination: URL(string: "https://windirstat.net")!)
         }
@@ -308,9 +315,8 @@ private struct AboutView: View {
 
 // The language, and the direction that it is read in.
 private struct LanguageEnvironment: ViewModifier {
-    let state: Localization.State
-
     func body(content: Content) -> some View {
-        content.environment(\.locale, state.locale).environment(\.layoutDirection, state.rightToLeft ? .rightToLeft : .leftToRight)
+        let state = Localization.shared.state
+        return content.environment(\.locale, state.locale).environment(\.layoutDirection, state.rightToLeft ? .rightToLeft : .leftToRight)
     }
 }

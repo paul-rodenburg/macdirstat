@@ -40,7 +40,7 @@ enum Format {
 @MainActor @Observable
 final class Session {
     enum Phase { case start, scanning, ready }
-    enum Sheet: Identifiable { case search, dates, device, cloud; var id: Self { self } }
+    enum Sheet: Identifiable { case welcome, search, dates, device, cloud; var id: Self { self } }
 
     struct Activity {
         let title: String
@@ -144,7 +144,7 @@ final class Session {
         let spaces = paths.map(Volumes.space)
         expected = spaces.contains { $0 == nil } ? nil : spaces.reduce(0) { $0 + $1!.total - $1!.free }
         phase = .scanning
-        Recents.add(paths)
+        Recents.shared.add(paths)
         let logical = logical
         Task {
             let live = await Task.detached(priority: .userInitiated) { UncheckedBox(scanner.start(logical: logical)) }.value
@@ -730,14 +730,6 @@ final class UncheckedBox<T>: @unchecked Sendable {
     var value: T! { stored }
     init(_ value: T) { stored = value }
     func clear() { stored = nil }
-}
-
-enum Recents {
-    static func load() -> [[String]] { UserDefaults.standard.array(forKey: "recents") as? [[String]] ?? [] }
-    static func add(_ paths: [String]) {
-        UserDefaults.standard.set(Array(([paths] + load().filter { $0 != paths }).prefix(8)), forKey: "recents")
-    }
-    static func clear() { UserDefaults.standard.removeObject(forKey: "recents") }
 }
 
 // Lists changes below the scanned folders while they happen.

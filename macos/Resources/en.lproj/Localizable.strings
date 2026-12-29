@@ -39,6 +39,7 @@
 "Results" = "Results";
 "Tools" = "Tools";
 "Recent Scans" = "Recent Scans";
+"Remove from Recent Scans" = "Remove from Recent Scans";
 "Update Available" = "Update Available";
 "Settings" = "Settings";
 "All Files" = "All Files";
@@ -602,3 +603,31 @@
 "Get the free space of ${disk}" = "Get the free space of ${disk}";
 "Get the size of ${folder}" = "Get the size of ${folder}";
 "Find the ${count} largest files in ${folder}" = "Find the ${count} largest files in ${folder}";
+
+/* Full Disk Access */
+"Apple Support" = "Apple Support";
+"Full access lets MacDirStat read and change protected files. You can scan without it." = "Full access lets MacDirStat read and change protected files. You can scan without it.";
+"In Privacy & Security, click **Full Disk Access**." = "In Privacy & Security, click **Full Disk Access**.";
+"**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead." = "**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead.";
+"Drag this icon into the **Open** dialog, then click **Open**." = "Drag this icon into the **Open** dialog, then click **Open**.";
+"If asked, choose Bypass System Protections. Review each option and click OK for every one." = "If asked, choose Bypass System Protections. Review each option and click OK for every one.";
+"Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked." = "Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked.";
+"Turn on MacDirStat and authenticate if asked." = "Turn on MacDirStat and authenticate if asked.";
+"Choose Quit & Reopen if prompted, then scan again." = "Choose Quit & Reopen if prompted, then scan again.";
+
+/* Welcome */
+"Welcome to MacDirStat" = "Welcome to MacDirStat";
+"Get Started" = "Get Started";
+"Choose a disk, a folder or cloud storage to see what’s taking up space." = "Choose a disk, a folder or cloud storage to see what’s taking up space.";
+"Larger blocks mean larger files. Double-click a block to zoom in." = "Larger blocks mean larger files. Double-click a block to zoom in.";
+"Find identical files even when their names differ." = "Find identical files even when their names differ.";
+"Review files and see how much space you could free before deleting them." = "Review files and see how much space you could free before deleting them.";
+
+/* Reinstall */
+"Current version" = "Current version";
+"Fresh Install…" = "Fresh Install…";
+"Reinstall MacDirStat and erase its data?" = "Reinstall MacDirStat and erase its data?";
+"Erase and Reinstall" = "Erase and Reinstall";
+"MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk." = "MacDirStat will restart and erase its settings, caches, scan history, schedules, saved connections and their Keychain passwords. Your files and exported reports will stay on disk.";
+"Finish the pending update or deletion first." = "Finish the pending update or deletion first.";
+"This replaces the development build with the release app." = "This replaces the development build with the release app.";

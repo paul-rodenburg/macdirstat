@@ -1,8 +1,23 @@
 # MacDirStat versions
 
+## 1.1.1
+
+### New
+
+- Get to know five features on first launch, or open Welcome to MacDirStat again in Settings → General
+- Hover over a recent scan in New Scan and click × to remove it from the list without deleting saved comparisons
+- Select the current version under Settings → Updates → Earlier versions to reinstall MacDirStat and clear its saved data
+- Set up Full Disk Access with a guide beside System Settings. Click + and drag the app icon into the Open dialog. The guide includes the extra confirmations on macOS 27.3 and later
+
+### Fixed
+
+- Restore an earlier release directly from Settings even when automatic updates are unavailable
+- Switching languages in Settings will no longer crash the app
+
 ## 1.1
 
 ### New
+
 - See folders, sizes and the graph while a scan is running, with the progress of each folder
 - Compare a scan with an earlier scan or a saved report to see what grew, shrank, appeared or disappeared
 - Schedule daily, weekly or monthly scans of the folders you choose
@@ -26,6 +41,7 @@
 - Rest the pointer on a column title to read what it means
 
 ### Improved
+
 - Drag the divider below All Files all the way down to hide the graph, then drag it back up to show it again
 - Open files and folders while a scan runs, or enter a search to run when it finishes
 - Scans of synced folders show full file sizes even when the files are only in the cloud
@@ -35,9 +51,11 @@
 - Settings icons have the same spacing and shadow as in System Settings
 
 ### Fixed
+
 - The previous item in the sidebar no longer stays bold after you switch views
 
 ### Removed
+
 - Storage Age
 
 ## 1.0
@@ -45,20 +63,24 @@
 The first version of WinDirStat for macOS.
 
 ### Scan
+
 - Scan disks and folders together, with pause, stop and refresh
 - See the real size on disk, with hard links counted once and cloud files left in the cloud
 - Skip hidden items, small files or names that match a pattern
 
 ### Explore
+
 - Treemap with four layouts, sunburst and flame graph
 - Lists of all files, the largest files and file types
 - Search by name, wildcard, regular expression, size or owner
 - Duplicates, permissions, live changes and storage age
 
 ### Clean up
+
 - Move items to the Trash, delete or move them, and remove empty folders
 - Turn duplicates into APFS clones that share their storage
 - Add your own cleanup commands
 
 ### Reports
+
 - Save and open scans as CSV or JSON, also from the command line
