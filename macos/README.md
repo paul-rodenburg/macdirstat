@@ -42,33 +42,35 @@ The exit status is 0 on success, 1 on failure and 2 if some folders could not be
 
 ## Build and test
 
-Install Xcode 27 and run these commands from the repository root. The first build downloads a pinned version of Sparkle.
+Install Xcode 27 and run these commands from the repository root. The first build downloads pinned versions of Sparkle, libmtp and libusb.
 
 ```sh
-./macos/build.sh
+./macos/build.sh --dev
 open macos/.build/MacDirStat.app
 ./macos/Tests/run.sh
 ./macos/Tests/updates.sh
 ```
 
-Add `--native` to build only for the processor in this Mac, which is faster. The version comes from the first heading in [versions.md](versions.md). A local build can check for releases but can’t install them.
+Use `--native` instead of `--dev` for a faster build for this Mac’s processor. Both options build only the local app, which can check for releases but can’t install them. The version comes from the first version heading in [versions.md](versions.md).
 
 ## Build a GitHub release
 
-1. Build once locally to download Sparkle. Then create the update key. This is needed only once.
+1. If this is your first release, run `./macos/build.sh --dev` to download Sparkle. Then create the update key once.
 
    ```sh
    ./macos/.build/sparkle/bin/generate_keys
    ```
 
    The private key stays in your Keychain. If you already use Sparkle for another app on this Mac, the command keeps that key and both apps share it. Back it up with `generate_keys -x FILE` and keep that file outside the repository. Installed apps only accept updates signed with this key.
-2. Add the version to [versions.md](versions.md) and build the release. Pass `--tag` if the GitHub tag differs from the full version, such as `1.1` for 1.1.0. Finder opens briefly to arrange the disk image.
+2. Put the current version at the top of [versions.md](versions.md). Run the following command to build the local app and both release files. Finder opens briefly to arrange the disk image.
 
    ```sh
-   ./macos/build.sh --release
+   ./macos/build.sh
    ```
 
-3. Attach both files from `macos/.build/releases/VERSION/` to the GitHub release with that tag. Keep their names. `MacDirStat-VERSION-macOS.dmg` installs the app and is also used by the updater. `appcast.xml` describes and signs the update.
+   Use `--release` for just the release files. The GitHub tag defaults to the version heading, such as `1.1`. If you plan to use a different tag, pass it when building, for example `--tag v1.1`, so the signed feed points to the right download.
+
+3. Attach both files to the GitHub release without renaming them. For version 1.1, the build writes `MacDirStat-1.1.0-macOS.dmg` and `appcast.xml` to `macos/.build/releases/1.1.0/`. The updater uses the three-part build number in the filename and checks the signatures of both files.
 
 The app looks for the newest GitHub release that has both files. **Settings → Updates** can also go back to an earlier version.
 

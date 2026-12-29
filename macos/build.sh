@@ -11,24 +11,31 @@ app_name="MacDirStat.app"
 minimum_os=26.0
 version=""
 tag=""
-release=false
+mode=""
 archs=(arm64 x86_64)
 
 usage() {
-    echo "Usage: $0 [--version X.Y[.Z]] [--native | --release [--tag GITHUB_TAG]]"
+    echo "Usage: $0 [--version X.Y[.Z]] [--dev | --native | --release] [--tag GITHUB_TAG]"
+    echo "By default, build the local app, release DMG and signed appcast."
+    echo "Use --dev or --native for the local app only, or --release for release files only."
     exit 2
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version) [[ $# -ge 2 ]] || usage; version="$2"; shift ;;
-        --release) release=true ;;
-        --native) archs=("$(uname -m)") ;;
+        --dev|--release|--native) [[ -z "$mode" ]] || usage; mode="$1" ;;
         --tag) [[ $# -ge 2 ]] || usage; tag="$2"; shift ;;
         *) usage ;;
     esac
     shift
 done
+release=true
+if [[ "$mode" == --dev || "$mode" == --native ]]; then
+    [[ -z "$tag" ]] || usage
+    release=false
+    if [[ "$mode" == --native ]]; then archs=("$(uname -m)"); fi
+fi
 
 if [[ -z "$version" ]]; then
     version="$(awk '{ sub(/\r$/, "") } /^## [0-9]+\.[0-9]+(\.[0-9]+)?[[:space:]]*$/ { print $2; exit }' versions.md)"
@@ -38,7 +45,7 @@ notes="$(awk -v version="$version" '
     { sub(/\r$/, "") }
     /^## [0-9]+\.[0-9]+(\.[0-9]+)?[[:space:]]*$/ {
         if (reading) exit
-        reading = ($2 == version)
+        reading = ("v" $2 == "v" version)
         if (reading) found = 1
         next
     }
@@ -64,8 +71,7 @@ if [[ ! -x "$sparkle/bin/sign_update" || ! -f "$sparkle/.version" || "$(cat "$sp
 fi
 
 if "$release"; then
-    archs=(arm64 x86_64)
-    tag="${tag:-$build_version}"
+    tag="${tag:-$version}"
     [[ "$tag" =~ ^[A-Za-z0-9._-]+$ ]] || usage
     # The test script signs with a temporary key file. Releases use the key in the Keychain.
     key=()
@@ -73,6 +79,7 @@ if "$release"; then
     else
         SPARKLE_PUBLIC_KEY="$("$sparkle/bin/generate_keys" -p)" || {
             echo "Create the update key once with: $sparkle/bin/generate_keys" >&2
+            echo "For a local app without release files, run $0 --dev." >&2
             exit 1
         }
     fi
@@ -100,11 +107,7 @@ ditto "$sparkle/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
 plist=/usr/libexec/PlistBuddy
 "$plist" -c "Set :CFBundleShortVersionString $version" "$contents/Info.plist"
 "$plist" -c "Set :CFBundleVersion $build_version" "$contents/Info.plist"
-if "$release"; then
-    "$plist" -c "Add :SUPublicEDKey string $SPARKLE_PUBLIC_KEY" "$contents/Info.plist"
-else
-    "$plist" -c 'Set :CFBundleIdentifier com.paul-rodenburg.macdirstat.dev' "$contents/Info.plist"
-fi
+printf 'Building MacDirStat %s (%s) for %s\n' "$version" "$build_version" "${archs[*]}"
 
 # The layered icon adapts to the light, dark, clear and tinted icon styles. The .icns file is a fallback for places that need one.
 xcrun actool "$PWD/MacDirStat.icon" --compile "$contents/Resources" --app-icon MacDirStat --platform macosx \
@@ -151,7 +154,6 @@ for name in Widget Finder; do
     cp "Extensions/$name.plist" "$extension/Info.plist"
     "$plist" -c "Set :CFBundleShortVersionString $version" "$extension/Info.plist"
     "$plist" -c "Set :CFBundleVersion $build_version" "$extension/Info.plist"
-    "$plist" -c "Set :CFBundleIdentifier $("$plist" -c 'Print :CFBundleIdentifier' "$contents/Info.plist").$(echo "$name" | tr '[:upper:]' '[:lower:]')" "$extension/Info.plist"
     # Extensions only read their own files, so they get the few texts that they show.
     for folder in Resources/*.lproj; do
         mkdir "$extension/Resources/$(basename "$folder")"
@@ -163,17 +165,36 @@ sign() {
     if "$release" && [[ -n "$identity" ]]; then codesign --force --timestamp --options runtime --sign "$identity" "$@"
     else codesign --force --sign - "$@"; fi
 }
-sign_extensions() {
-    for name in Widget Finder; do sign --entitlements "Extensions/$name.entitlements" "$contents/PlugIns/$name.appex"; done
-}
 notarize() {
     xcrun notarytool submit "$1" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
 }
 
+# Compile once. The local app has its own preferences and never installs updates.
+if [[ "$mode" != --release ]]; then
+    local_app="$staging/local/$app_name"
+    mkdir "$staging/local"
+    if "$release"; then ditto "$app" "$local_app"; else mv "$app" "$local_app"; fi
+    local_id="com.paul-rodenburg.macdirstat.dev"
+    "$plist" -c "Set :CFBundleIdentifier $local_id" "$local_app/Contents/Info.plist"
+    for name in Widget Finder; do
+        extension="$local_app/Contents/PlugIns/$name.appex"
+        "$plist" -c "Set :CFBundleIdentifier $local_id.$(echo "$name" | tr '[:upper:]' '[:lower:]')" "$extension/Contents/Info.plist"
+        codesign --force --sign - --entitlements "Extensions/$name.entitlements" "$extension"
+    done
+    codesign --force --sign - "$local_app"
+    codesign --verify --deep --strict "$local_app"
+    output="$workspace/$app_name"
+    rm -rf "$output"
+    mv "$local_app" "$output"
+    printf 'Built %s\n' "$output"
+fi
+
 if "$release"; then
+    printf 'Packaging release %s for GitHub tag %s\n' "$version" "$tag"
+    "$plist" -c "Add :SUPublicEDKey string $SPARKLE_PUBLIC_KEY" "$contents/Info.plist"
     framework="$contents/Frameworks/Sparkle.framework/Versions/B"
     for component in "$framework/Autoupdate" "$framework/Updater.app" "$framework"/XPCServices/*.xpc "$framework"; do sign "$component"; done
-    sign_extensions
+    for name in Widget Finder; do sign --entitlements "Extensions/$name.entitlements" "$contents/PlugIns/$name.appex"; done
     sign --entitlements MacDirStat.entitlements "$app"
     codesign --verify --deep --strict "$app"
     if [[ -n "$identity" ]]; then
@@ -195,17 +216,8 @@ if "$release"; then
     /bin/bash appcast.sh "$sparkle/bin/sign_update" "$image" "$staging/notes.md" "$artifacts/appcast.xml" \
         "$version" "$build_version" "$minimum_os" "$tag" ${key[@]+"${key[@]}"}
     output="$workspace/releases/$build_version"
-    rm -rf "$output"
     mkdir -p "$output"
     mv "$image" "$artifacts/appcast.xml" "$output/"
-    printf 'Attach both files to the GitHub release %s: %s\n' "$tag" "$output"
+    printf 'Attach these files to the GitHub release %s:\n%s\n%s\n' "$tag" "$output/$(basename "$image")" "$output/appcast.xml"
     [[ -n "$identity" ]] || echo "Without a Developer ID, users approve the first launch in System Settings > Privacy & Security."
-else
-    sign_extensions
-    codesign --force --sign - "$app"
-    codesign --verify --deep --strict "$app"
-    output="$workspace/$app_name"
-    rm -rf "$output"
-    mv "$app" "$output"
-    printf 'Built %s\n' "$output"
 fi
