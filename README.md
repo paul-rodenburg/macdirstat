@@ -55,6 +55,10 @@ If you prefer a manual installer, need a portable archive, or want to browse old
 
 Running from an archive does not automatically enable portable settings. Enable **Options > Settings > General > Run in portable mode**, or rename the executable to `WinDirStat-portable.exe` to force local settings in a matching `.ini` file beside it. A forced portable executable keeps using that file on read-only media, but cannot save preference changes there. Remembered cloud credentials use Windows Credential Manager and do not travel with the INI file.
 
+## macOS
+
+[MacDirStat](macos/README.md) is the native Mac app for macOS 26 or later, on Apple silicon and Intel. Download it from the [MacDirStat releases](https://github.com/paul-rodenburg/macdirstat/releases). The [Mac guide](macos/README.md) covers use, building and publishing updates.
+
 ## Copyright / Licenses
 
 * Copyright © WinDirStat Team ([windirstat.net](https://windirstat.net/))
