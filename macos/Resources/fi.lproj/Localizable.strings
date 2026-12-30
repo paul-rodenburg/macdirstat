@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "Lisää komentoja Lisää siivouksia -valikkoon.";
 "Sizes" = "Koot";
 "Measure by" = "Mittausperuste";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "Koko levyllä on tila, jonka tiedostot todella vievät, ja suunnilleen se, minkä saat takaisin poistamalla ne. Tiedostokoko on niiden sisältämän datan määrä.";
 "Show free space" = "Näytä vapaa tila";
 "Show unknown space" = "Näytä tuntematon tila";
 "Snapshots, other volumes in the same container and items that can’t be read." = "Tilannevedokset, muut saman säiliön taltiot ja kohteet, joita ei voi lukea.";

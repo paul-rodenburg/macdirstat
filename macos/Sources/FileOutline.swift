@@ -123,7 +123,16 @@ struct ColumnHelp: NSViewRepresentable {
     }
 }
 
-struct FileOutline: NSViewRepresentable {
+struct FileOutline: View {
+    let session: Session
+    let content: OutlineView.Content
+    let pane: Pane
+
+    // An existing list doesn’t rearrange its columns when the reading direction changes.
+    var body: some View { OutlineView(session: session, content: content, pane: pane).id(Localization.shared.state.rightToLeft) }
+}
+
+struct OutlineView: NSViewRepresentable {
     enum Content {
         case tree(Node), list([Node]), groups([DuplicateGroup])
     }
@@ -160,6 +169,9 @@ struct FileOutline: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let outline = Outline()
+        let rightToLeft = Localization.shared.state.rightToLeft
+        // The columns take their order from this when they are added.
+        outline.userInterfaceLayoutDirection = rightToLeft ? .rightToLeft : .leftToRight
         outline.session = session
         let (all, hidden) = columns
         for column in all {
@@ -171,7 +183,7 @@ struct FileOutline: NSViewRepresentable {
             item.width = max(column.width, item.headerCell.cellSize.width + 14)
             item.minWidth = column == .name ? 160 : 44
             item.isHidden = hidden.contains(column)
-            item.headerCell.alignment = column.trailing ? .right : .left
+            item.headerCell.alignment = column.alignment
             item.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: [.name, .path, .owner].contains(column))
             outline.addTableColumn(item)
         }
@@ -200,13 +212,14 @@ struct FileOutline: NSViewRepresentable {
         outline.headerView?.menu = header
         context.coordinator.headerMenu = header
 
-        let scroll = NSScrollView()
+        let scroll = LeadingScrollView(rightToLeft: rightToLeft)
         scroll.documentView = outline
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         outline.backgroundColor = .clear
+        outline.headerView?.userInterfaceLayoutDirection = outline.userInterfaceLayoutDirection
         return scroll
     }
 
@@ -345,14 +358,14 @@ struct FileOutline: NSViewRepresentable {
                     let result = name($0).localizedStandardCompare(name($1))
                     return up ? result == .orderedAscending : result == .orderedDescending
                 }
-            case .path: return order({ $0.parent?.path ?? "" }, { $0.files[0].path })
+            case .path: return order({ $0.parent?.path ?? "" }, { $0.files.first?.path ?? "" })
             case .share, .percent: return order({ $0.size(session.tree?.useLogical ?? false) }, { $0.reclaimable })
             case .physical: return order({ $0.physical }, { $0.physical })
             case .logical: return order({ $0.logical }, { $0.size * Int64($0.files.count) })
             case .items: return order({ $0.items }, { $0.files.count })
             case .files: return order({ Int($0.files) }, { $0.files.count })
             case .folders: return order({ Int($0.folders) }, { _ in 0 })
-            case .modified: return order({ $0.modified }, { $0.files[0].modified })
+            case .modified: return order({ $0.modified }, { $0.files.first?.modified ?? 0 })
             case .opened: return order({ session.used[ObjectIdentifier($0)] ?? 0 }, { _ in 0 })
             case .owner: return order({ Owners.name($0.owner) }, { _ in "" })
             case .permissions: return order({ $0.mode }, { _ in 0 })
@@ -393,8 +406,9 @@ struct FileOutline: NSViewRepresentable {
                 cell.muted = node.map { !$0.isReal || session.progress($0) != nil } ?? false
                 return cell
             }
-            let cell = view.makeView(withIdentifier: column.identifier, owner: nil) as? TextCell ?? TextCell(kind)
-            cell.identifier = column.identifier
+            let id = Localization.shared.state.rightToLeft ? NSUserInterfaceItemIdentifier(kind.rawValue + " right to left") : column.identifier
+            let cell = view.makeView(withIdentifier: id, owner: nil) as? TextCell ?? TextCell(kind)
+            cell.identifier = id
             cell.toolTip = nil
             var text = ""
             var secondary = kind != .name && kind != .physical
@@ -502,6 +516,57 @@ struct FileOutline: NSViewRepresentable {
     }
 }
 
+private extension Column {
+    // Numbers line up at the far side of the reading direction.
+    @MainActor var alignment: NSTextAlignment { trailing == Localization.shared.state.rightToLeft ? .left : .right }
+}
+
+// Starts at the first column and stays there when the width changes, also when that column is on the right.
+private final class LeadingScrollView: NSScrollView {
+    private let rightToLeft: Bool
+    private var placed = false
+
+    // How much is hidden past the right edge.
+    private var pastEdge: CGFloat {
+        get { max(0, (documentView?.frame.maxX ?? 0) - contentView.bounds.maxX) }
+        set {
+            guard let documentView else { return }
+            move(to: max(0, documentView.frame.maxX - contentView.bounds.width - newValue))
+        }
+    }
+
+    // The column titles are in a clip view of their own, which doesn't follow while the views are being laid out.
+    private func move(to x: CGFloat) {
+        contentView.scroll(to: NSPoint(x: x, y: contentView.bounds.minY))
+        reflectScrolledClipView(contentView)
+        if let titles = (documentView as? NSTableView)?.headerView?.superview as? NSClipView {
+            titles.scroll(to: NSPoint(x: x, y: titles.bounds.minY))
+        }
+    }
+
+    init(rightToLeft: Bool) {
+        self.rightToLeft = rightToLeft
+        super.init(frame: .zero)
+        userInterfaceLayoutDirection = rightToLeft ? .rightToLeft : .leftToRight
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func setFrameSize(_ size: NSSize) {
+        let before = pastEdge
+        super.setFrameSize(size)
+        if rightToLeft, placed { pastEdge = before }
+    }
+
+    override func layout() {
+        super.layout()
+        guard !placed, contentView.bounds.width > 0 else { return }
+        placed = true
+        // In a window that still has the other direction, macOS starts at the other side.
+        if rightToLeft { pastEdge = 0 } else { move(to: 0) }
+    }
+}
+
 private final class TextCell: NSTableCellView {
     private let status = NSImageView()
     let progress = ProgressBadge()
@@ -511,7 +576,7 @@ private final class TextCell: NSTableCellView {
         let label = NSTextField(labelWithString: "")
         label.lineBreakMode = column == .path || column == .name ? .byTruncatingMiddle : .byTruncatingTail
         label.font = column == .permissions ? .monospacedSystemFont(ofSize: 11, weight: .regular) : column.trailing ? .monospacedDigitSystemFont(ofSize: 13, weight: .regular) : .systemFont(ofSize: 13)
-        label.alignment = column.trailing ? .right : .left
+        label.alignment = column.alignment
         label.translatesAutoresizingMaskIntoConstraints = false
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(label)
@@ -538,6 +603,8 @@ private final class TextCell: NSTableCellView {
             leading = label.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 6)
             trailing = label.trailingAnchor.constraint(lessThanOrEqualTo: status.leadingAnchor, constant: -4)
         }
+        let direction: NSUserInterfaceLayoutDirection = Localization.shared.state.rightToLeft ? .rightToLeft : .leftToRight
+        for view in [self] + subviews { view.userInterfaceLayoutDirection = direction }
         NSLayoutConstraint.activate([leading, trailing, label.centerYAnchor.constraint(equalTo: centerYAnchor)])
     }
 
@@ -614,6 +681,7 @@ private final class BarCell: NSTableCellView {
         guard fraction > 0 else { return }
         var bar = track
         bar.size.width = max(7, track.width * min(1, fraction))
+        if Localization.shared.state.rightToLeft { bar.origin.x = track.maxX - bar.width }
         (selected ? NSColor.white : muted ? NSColor.tertiaryLabelColor : NSColor.controlAccentColor).setFill()
         NSBezierPath(roundedRect: bar, xRadius: 3.5, yRadius: 3.5).fill()
     }

@@ -124,6 +124,7 @@ enum Main {
         UserDefaults.standard.register(defaults: Preferences.defaults)
         Background.quiet = CommandLine.arguments.contains("--background")
         if !Background.quiet, let status = CommandLineTool.run(Array(CommandLine.arguments.dropFirst())) { exit(status) }
+        Localization.setDirection()
         MacDirStatApp.main()
     }
 }
@@ -135,13 +136,14 @@ struct MacDirStatApp: App {
     private let updates = Updates.shared
 
     var body: some Scene {
-        WindowGroup(for: ScanRequest.self) { $request in
+        WindowGroup(id: "scan", for: ScanRequest.self) { $request in
             WorkspaceView(request: request).modifier(LanguageEnvironment()).environment(updates).modifier(RecoveryOpener())
                 .onChange(of: theme, initial: true) {
                     NSApp.appearance = theme == "Light" ? NSAppearance(named: .aqua) : theme == "Dark" ? NSAppearance(named: .darkAqua) : nil
                 }
         }
-        .defaultSize(width: 1240, height: 800)
+        // High enough for New Scan with two disks and the note about Full Disk Access.
+        .defaultSize(width: 1240, height: 900)
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(Background.quiet ? .suppressed : .automatic)
         // Folders from Finder go through the app delegate, so they don't open an extra window.
@@ -313,8 +315,8 @@ private struct AboutView: View {
     }
 }
 
-// The language, and the direction that it is read in.
-private struct LanguageEnvironment: ViewModifier {
+// The language, and the direction that it is read in. Sheets and popovers don’t take the direction from their window.
+struct LanguageEnvironment: ViewModifier {
     func body(content: Content) -> some View {
         let state = Localization.shared.state
         return content.environment(\.locale, state.locale).environment(\.layoutDirection, state.rightToLeft ? .rightToLeft : .leftToRight)

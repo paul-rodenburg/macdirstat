@@ -29,10 +29,10 @@ enum TreemapLayout {
     static func arrange(_ weights: [Int64], in bounds: PixelRect, style: TreemapStyle, state: Orientation = Orientation()) -> [Region] {
         let empty = PixelRect(left: bounds.left, top: bounds.top, right: bounds.left, bottom: bounds.top)
         var regions = [Region](repeating: (empty, state), count: weights.count)
-        let total = weights.reduce(0, +)
+        let total = weights.total { $0 }
         guard !weights.isEmpty, !bounds.isEmpty, total > 0 else { return regions }
         switch style {
-        case .rows: rows(weights, Double(total), bounds, state, &regions)
+        case .rows: rows(weights, weights.reduce(0) { $0 + Double($1) }, bounds, state, &regions)
         case .squarified: squarified(weights, total, bounds, state, &regions)
         case .hilbert: Curve.arrange(weights, bounds, state, moore: false, &regions)
         case .moore: Curve.arrange(weights, bounds, state, moore: true, &regions)
@@ -87,7 +87,7 @@ enum TreemapLayout {
                 let next = Double(row) + Double(weights[end])
                 let shape = max(square * Double(weights[head]) / (next * next), next * next / square / Double(weights[end]))
                 if shape > worst { break }
-                row += weights[end]
+                row = row.adding(weights[end])
                 end += 1
                 worst = shape
             }

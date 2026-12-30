@@ -114,6 +114,7 @@ final class CloudScanner: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
         var key: String
         var size: Int64 = 0
         var modified: Int64 = 0
+        var isFolder: Bool { key.utf8.last == UInt8(ascii: "/") }
     }
 
     private let target: CloudTarget
@@ -243,7 +244,7 @@ final class CloudScanner: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
     }
 
     private func listS3(_ builder: CloudTree) async throws {
-        var token: String?
+        var token: String?, seen = Set<String>()
         repeat {
             var items = ["list-type": "2", "encoding-type": "url", "max-keys": "1000"]
             if !target.prefix.isEmpty { items["prefix"] = target.prefix + "/" }
@@ -258,8 +259,8 @@ final class CloudScanner: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
             progress.count(builder.files)
             let next = root.child("NextContinuationToken")?.text
             guard root.child("IsTruncated")?.text == "true" else { return }
-            // The same page again would never end.
-            guard let next, next != token else { throw AppError(String(localized: "This server didn’t answer with a list of files.")) }
+            // Coming back to an earlier page would never end.
+            guard let next, seen.insert(next).inserted else { throw AppError(String(localized: "This server didn’t answer with a list of files.")) }
             token = next
         } while !progress.isCancelled
         throw CancellationError()
@@ -287,7 +288,7 @@ final class CloudScanner: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
     }
 
     private func listAzure(_ builder: CloudTree) async throws {
-        var marker: String?
+        var marker: String?, seen = Set<String>()
         repeat {
             var items = ["restype": "container", "comp": "list", "maxresults": "5000"]
             if !target.prefix.isEmpty { items["prefix"] = target.prefix + "/" }
@@ -302,7 +303,7 @@ final class CloudScanner: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
             progress.count(builder.files)
             let next = root.child("NextMarker")?.text ?? ""
             if next.isEmpty { return }
-            guard next != marker else { throw AppError(String(localized: "This server didn’t answer with a list of files.")) }
+            guard seen.insert(next).inserted else { throw AppError(String(localized: "This server didn’t answer with a list of files.")) }
             marker = next
         } while !progress.isCancelled
         throw CancellationError()
@@ -333,7 +334,9 @@ final class CloudScanner: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
                 guard let entries else { builder.unreadable(folder); continue }
                 for entry in entries {
                     builder.add(entry)
-                    if entry.key.hasSuffix("/"), seen.insert(entry.key).inserted { waiting.append(entry.key) }
+                    guard entry.isFolder, seen.insert(entry.key).inserted else { continue }
+                    // A folder can contain itself through a link.
+                    if entry.key.dropping(base).pathParts.count <= 100 { waiting.append(entry.key) } else { builder.unreadable(entry.key) }
                 }
                 progress.count(builder.files)
             }
@@ -356,14 +359,14 @@ final class CloudScanner: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
             guard let link = item.child("href")?.text.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
             // The link is a path or a whole address.
             let encoded = link.hasPrefix("/") ? link : URLComponents(string: link)?.percentEncodedPath ?? ""
-            guard let path = encoded.removingPercentEncoding?.drop(while: { $0 == "/" }) else { continue }
+            guard let path = encoded.removingPercentEncoding?.utf8.drop(while: { $0 == UInt8(ascii: "/") }) else { continue }
             let details = item.children.filter { $0.name == "propstat" }.compactMap { $0.child("prop") }
             func value(_ name: String) -> Response.Element? { details.lazy.compactMap { $0.child(name) }.first { !$0.text.isEmpty || !$0.children.isEmpty } }
             let isFolder = value("resourcetype")?.child("collection") != nil
-            var key = String(path)
-            if isFolder, !key.hasSuffix("/"), !key.isEmpty { key += "/" }
+            var key = String(decoding: path, as: UTF8.self)
+            if isFolder, key.utf8.last != UInt8(ascii: "/"), !key.isEmpty { key += "/" }
             // The folder itself is also in its list. Items from elsewhere don’t belong here.
-            guard key != folder, key.hasPrefix(folder), !key.dropFirst(folder.count).dropLast(isFolder ? 1 : 0).contains("/") else { continue }
+            guard key != folder, key.startsExactly(with: folder), !key.utf8.dropFirst(folder.utf8.count).dropLast(isFolder ? 1 : 0).contains(UInt8(ascii: "/")) else { continue }
             result.append(Entry(key: key, size: isFolder ? 0 : value("getcontentlength").flatMap { Int64($0.text) } ?? 0, modified: Self.date(value("getlastmodified")?.text)))
         }
         return result
@@ -424,6 +427,7 @@ final class CloudTree {
     private let target: CloudTarget
     private let options: ScanOptions
     private let tree: FileTree
+    private let base: String
     private var folders = [String: Node]()
     private var types: [String: Int32] = ["": 0]
     private var skipped = Set<String>()
@@ -435,7 +439,8 @@ final class CloudTree {
         let root = Node(target.name, .volume)
         root.flags = .root
         tree = FileTree(root: root)
-        folders[target.prefix.isEmpty ? "" : target.prefix + "/"] = root
+        base = target.prefix.isEmpty ? "" : target.prefix + "/"
+        folders[base] = root
     }
 
     func incomplete() { tree.incomplete = true }
@@ -447,14 +452,22 @@ final class CloudTree {
     // Returns nil for a folder that the scan settings leave out.
     private func folder(_ key: String) -> Node? {
         if let node = folders[key] { return node }
-        if skipped.contains(key) { return nil }
-        let path = key.dropLast()
-        let cut = path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex
-        guard let parent = folder(String(path[..<cut])), let name = accepted(String(path[cut...]), in: parent) else { skipped.insert(key); return nil }
-        let node = Node(name, .folder)
-        node.parent = parent
-        parent.children.append(node)
-        folders[key] = node
+        var node = folders[base]!, start = key.utf8.index(key.startIndex, offsetBy: base.utf8.count), depth = 1
+        while let slash = key.utf8[start...].firstIndex(of: UInt8(ascii: "/")) {
+            let next = key.utf8.index(after: slash), path = String(decoding: key.utf8[..<next], as: UTF8.self)
+            depth += 1
+            if let known = folders[path] { node = known } else {
+                if skipped.contains(path) { return nil }
+                guard depth < FileTree.deepest else { incomplete(); return nil }
+                guard let name = accepted(String(decoding: key.utf8[start..<slash], as: UTF8.self), in: node) else { skipped.insert(path); return nil }
+                let folder = Node(name, .folder)
+                folder.parent = node
+                node.children.append(folder)
+                folders[path] = folder
+                node = folder
+            }
+            start = next
+        }
         return node
     }
 
@@ -466,13 +479,16 @@ final class CloudTree {
     }
 
     func add(_ entry: CloudScanner.Entry) {
-        if entry.key.hasSuffix("/") {
+        // Some servers ignore which folder was asked for, or report sizes that can’t be right.
+        guard entry.key.startsExactly(with: base) else { return }
+        guard entry.size >= 0 else { return incomplete() }
+        if entry.isFolder {
             folder(entry.key)?.modified = entry.modified
             // Some tools save an object for the folder itself. It rarely has a size.
             if entry.size == 0 { return }
         }
-        let cut = entry.key.lastIndex(of: "/").map { entry.key.index(after: $0) } ?? entry.key.startIndex
-        guard entry.size >= max(0, options.minimumSize), let parent = folder(String(entry.key[..<cut])), let name = accepted(String(entry.key[cut...]), in: parent) else { return }
+        let bytes = entry.key.utf8, cut = bytes.lastIndex(of: UInt8(ascii: "/")).map(bytes.index(after:)) ?? bytes.startIndex
+        guard entry.size >= options.minimumSize, let parent = folder(String(decoding: bytes[..<cut], as: UTF8.self)), let name = accepted(String(decoding: bytes[cut...], as: UTF8.self), in: parent) else { return }
         let node = Node(name, .file)
         node.parent = parent
         (node.physical, node.logical, node.modified) = (entry.size, entry.size, entry.modified)

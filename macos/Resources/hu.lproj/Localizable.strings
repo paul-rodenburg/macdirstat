@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "Adj parancsokat a További tisztítások menühöz.";
 "Sizes" = "Méretek";
 "Measure by" = "Mérés alapja";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "A méret a lemezen a fájlok által valóban elfoglalt hely, és nagyjából ennyit kapsz vissza a törlésükkor. A fájlméret a bennük lévő adatok mennyisége.";
 "Show free space" = "Szabad hely megjelenítése";
 "Show unknown space" = "Ismeretlen hely megjelenítése";
 "Snapshots, other volumes in the same container and items that can’t be read." = "Pillanatképek, ugyanazon tároló más kötetei és nem olvasható elemek.";

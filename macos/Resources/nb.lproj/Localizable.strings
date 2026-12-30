@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "Legg til kommandoer i menyen Flere oppryddinger.";
 "Sizes" = "Størrelser";
 "Measure by" = "Mål etter";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "Størrelse på disk er plassen filene faktisk bruker, og omtrent det du får tilbake når du sletter dem. Filstørrelse er hvor mye data de inneholder.";
 "Show free space" = "Vis ledig plass";
 "Show unknown space" = "Vis ukjent plass";
 "Snapshots, other volumes in the same container and items that can’t be read." = "Øyeblikksbilder, andre volumer i samme beholder og objekter som ikke kan leses.";

@@ -38,7 +38,9 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     private(set) var working = false
     private(set) var fraction: Double?
     private(set) var automatic = false
-    private(set) var note: VersionNote?
+    // The versions after the installed one, newest first. Empty when there is no update.
+    private(set) var notes = [VersionNote]()
+    @ObservationIgnored private var releases = [MacRelease]()
     private(set) var supportsInstallation = false
 
     var recovery = false
@@ -141,8 +143,9 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         begin(String(localized: "Checking GitHub Releases…"))
         Task {
             do {
-                if let latest = try await MacRelease.list().first, let build = latest.build {
-                    if MacRelease.older(MacRelease.current, build) { note = VersionNote(version: build, markdown: latest.body ?? "") }
+                releases = try await MacRelease.list()
+                if let build = releases.first?.build {
+                    notes = MacRelease.notes(releases, after: MacRelease.current, upTo: build)
                     ready(String(localized: "Check for Updates"), String(localized: "Latest macOS release is \(build). Install the signed app to enable in-app updates."))
                 } else {
                     ready(String(localized: "Check for Updates"), String(localized: "No stable macOS releases have been published on GitHub yet."))
@@ -157,6 +160,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     // The feed in Info.plist remains the fallback when the list cannot be read.
     private func findFeed() async -> Bool {
         guard let releases = try? await MacRelease.list() else { return true }
+        self.releases = releases
         feed = releases.first?.feed.absoluteString
         return feed != nil
     }
@@ -179,8 +183,11 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         self.action = action
     }
 
-    private func saveNote(_ item: SUAppcastItem) {
-        note = VersionNote(version: item.displayVersionString, markdown: item.itemDescription ?? "")
+    // The signed feed describes only the newest version. The GitHub releases have the notes of those before it.
+    private func saveNotes(_ item: SUAppcastItem) {
+        let newest = VersionNote(version: item.displayVersionString, markdown: item.itemDescription ?? "")
+        let others = MacRelease.notes(releases.filter { $0.build != item.versionString }, after: MacRelease.current, upTo: item.versionString)
+        notes = [newest] + others
     }
 
     func show(_ request: SPUUpdatePermissionRequest,
@@ -198,7 +205,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 
     func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        saveNote(item)
+        saveNotes(item)
         if item.isInformationOnlyUpdate {
             ready(String(localized: "Check for Updates"), String(localized: "Version \(item.displayVersionString) is available on GitHub Releases."))
             reply(.dismiss)
@@ -218,7 +225,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {}
 
     func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
-        note = nil
+        notes = []
         ready(String(localized: "Check for Updates"), error.localizedDescription)
         acknowledgement()
     }
@@ -254,7 +261,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
         pendingInstall = true
-        ready(String(localized: "Restart and Update"), String(localized: "Version \(note?.version ?? "") is ready to install.")) { reply(.install) }
+        ready(String(localized: "Restart and Update"), String(localized: "Version \(notes.first?.version ?? "") is ready to install.")) { reply(.install) }
     }
 
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool,
@@ -272,11 +279,11 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         if working { ready(String(localized: "Check for Updates"), status) }
     }
 
-    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) { saveNote(item) }
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) { saveNotes(item) }
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock install: @escaping () -> Void) -> Bool {
-        saveNote(item)
+        saveNotes(item)
         startupCheck = false
         pendingInstall = true
         ready(String(localized: "Restart and Update"), String(localized: "Version \(item.displayVersionString) will install when you quit.")) { [weak self] in

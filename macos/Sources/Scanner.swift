@@ -14,7 +14,7 @@ struct ScanOptions {
 
     static func current(_ defaults: UserDefaults = .standard) -> ScanOptions {
         ScanOptions(followMounts: defaults.bool(forKey: "followMounts"), skipHidden: defaults.bool(forKey: "skipHidden"),
-                    minimumSize: Int64(defaults.integer(forKey: "minimumSize")) * 1000,
+                    minimumSize: Int64(min(max(0, defaults.integer(forKey: "minimumSize")), 1 << 50)) * 1000,
                     excluded: (defaults.string(forKey: "excluded") ?? "").split(whereSeparator: \.isNewline)
                         .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
     }
@@ -49,8 +49,7 @@ enum Volumes {
 
     static func space(_ path: String) -> VolumeSpace? {
         guard let info = info(path), mountPoint(info) == path else { return nil }
-        let block = Int64(info.f_bsize)
-        return VolumeSpace(total: Int64(info.f_blocks) * block, free: Int64(info.f_bavail) * block)
+        return VolumeSpace(total: info.totalBytes, free: info.freeBytes)
     }
 
     // Folders on the data volume that already appear at their usual place under "/".
@@ -99,7 +98,7 @@ final class Scanner: @unchecked Sendable {
         let clean = targets.map { $0.count > 1 && $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
         self.targets = clean.enumerated().filter { index, path in
             !clean.enumerated().contains { other, parent in
-                (other < index && parent == path) || (parent != path && path.hasPrefix(parent == "/" ? "/" : parent + "/")
+                (other < index && parent == path) || (parent != path && path.startsExactly(with: parent == "/" ? "/" : parent + "/")
                     && !(parent == "/" && path.hasPrefix("/Volumes/")))
             }
         }.map(\.element)

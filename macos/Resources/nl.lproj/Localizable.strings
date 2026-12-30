@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "Voeg commando’s toe aan het menu Meer opruimacties.";
 "Sizes" = "Groottes";
 "Measure by" = "Meet op basis van";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "Grootte op schijf is de ruimte die bestanden echt innemen, en ongeveer wat er vrijkomt als je ze verwijdert. Bestandsgrootte is hoeveel gegevens ze bevatten.";
 "Show free space" = "Toon vrije ruimte";
 "Show unknown space" = "Toon onbekende ruimte";
 "Snapshots, other volumes in the same container and items that can’t be read." = "Momentopnamen, andere volumes in dezelfde container en onleesbare onderdelen.";

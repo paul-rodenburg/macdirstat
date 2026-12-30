@@ -48,7 +48,7 @@ struct MTPDevice: Identifiable, Sendable {
                 LIBMTP_Clear_Errorstack(device)
                 let count = LIBMTP_Get_Children(device, storage, folder, &handles)
                 defer { free(handles) }
-                guard count >= 0 else { throw AppError(String(localized: "Couldn’t read this folder.")) }
+                guard count == 0 || count > 0 && handles != nil else { throw AppError(String(localized: "Couldn’t read this folder.")) }
                 return Array(UnsafeBufferPointer(start: handles, count: Int(count)))
             } metadata: { id in
                 guard let file = LIBMTP_Get_Filemetadata(device, id) else { return nil }

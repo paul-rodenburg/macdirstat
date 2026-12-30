@@ -81,6 +81,8 @@ final class DiskAccess: NSObject, NSWindowDelegate {
                                  backing: .buffered, defer: false)
             window.title = "MacDirStat"
             window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            for button in [NSWindow.ButtonType.miniaturizeButton, .zoomButton] { window.standardWindowButton(button)?.isHidden = true }
             window.isReleasedWhenClosed = false
             window.hidesOnDeactivate = false
             window.level = .floating
@@ -131,7 +133,7 @@ final class DiskAccess: NSObject, NSWindowDelegate {
                 return area(a) < area(b)
             }
         } ?? NSScreen.main ?? primary
-        let layout = GuidePlacement(screen: screen.visibleFrame, settings: settings, height: isGranted ? 240 : 620)
+        let layout = GuidePlacement(screen: screen.visibleFrame, settings: settings, height: isGranted ? 400 : 620)
         onLeft = layout.onLeft
         if panel.frame != layout.frame { panel.setFrame(layout.frame, display: true) }
         placedFrame = panel.frame
@@ -156,111 +158,115 @@ final class DiskAccess: NSObject, NSWindowDelegate {
     }
 }
 
+// Looks like a page of System Settings, because it stands next to one.
 struct DiskAccessGuide: View {
     let access: DiskAccess
 
     var body: some View {
         let language = Localization.shared.state
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 15) {
+        Form {
+            Section { header }
+            if access.isGranted {
+                Section {
                     HStack {
-                        Label("Full Disk Access", systemImage: "lock.shield.fill")
-                            .font(.title2.bold()).foregroundStyle(.primary, Color.accentColor)
+                        appLabel
                         Spacer()
-                        Link(destination: URL(string: "https://support.apple.com/en-us/149699")!) {
-                            Image(systemName: "questionmark.circle").font(.title3)
-                        }.accessibilityLabel("Apple Support").help("Apple Support")
+                        Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     }
-                    if access.isGranted {
-                        Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.headline)
+                } footer: { reopen }
+            } else {
+                Section {
+                    if #available(macOS 27.3, *) {
+                        step(1, "In Privacy & Security, click **Full Disk Access**.")
+                        addApp(startingAt: 2)
+                        step(4, "If asked, choose Bypass System Protections. Review each option and click OK for every one.")
+                        step(5, "Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked.")
                     } else {
-                        Text("Full access lets MacDirStat read and change protected files. You can scan without it.")
-                            .foregroundStyle(.secondary).font(.callout)
-                        if #available(macOS 27.3, *) {
-                            step(1, "In Privacy & Security, click **Full Disk Access**.")
-                            addApp(startingAt: 2)
-                        } else {
-                            addApp(startingAt: 1)
-                        }
-                        dragTile
-                        if #available(macOS 27.3, *) {
-                            step(4, "If asked, choose Bypass System Protections. Review each option and click OK for every one.")
-                            step(5, "Click Turn On Full Disk Access. Authenticate and click Modify Settings if asked.")
-                        } else {
-                            step(3, "Turn on MacDirStat and authenticate if asked.")
-                        }
+                        addApp(startingAt: 1)
+                        step(3, "Turn on MacDirStat and authenticate if asked.")
                     }
-                    Label("Choose Quit & Reopen if prompted, then scan again.", systemImage: "arrow.clockwise")
-                        .foregroundStyle(.secondary).font(.callout)
-                    if !access.isGranted {
-                        Divider()
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
-                            .buttonStyle(.link)
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 20).padding(.vertical, 12)
+                } footer: { reopen }
             }
-            Divider()
-            HStack {
-                if !access.isGranted {
-                    ViewThatFits(in: .horizontal) {
-                        Button("Open Settings…", action: access.showGuide).fixedSize()
-                        Button("Open Settings…", systemImage: "gearshape", action: access.showGuide)
-                            .labelStyle(.iconOnly).help("Open Settings…")
-                    }
-                }
-                Spacer()
-                Button("Done", action: access.dismiss).keyboardShortcut(.defaultAction).fixedSize()
-            }.padding(.horizontal, 18).padding(.vertical, 12)
         }
+        .formStyle(.grouped)
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaBar(edge: .bottom) { buttons }
         .environment(\.locale, language.locale)
         .environment(\.layoutDirection, language.rightToLeft ? .rightToLeft : .leftToRight)
+    }
+
+    private var header: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 28)).foregroundStyle(.white)
+                .frame(width: 48, height: 48).background(Color.blue.gradient, in: .rect(cornerRadius: 11))
+                .padding(.bottom, 2).accessibilityHidden(true)
+            Text("Full Disk Access").font(.title2.bold())
+            Text("Full access lets MacDirStat read and change protected files. You can scan without it.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity).padding(.vertical, 6)
+    }
+
+    private var reopen: some View {
+        Text("Choose Quit & Reopen if prompted, then scan again.")
+            .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var buttons: some View {
+        HStack {
+            HelpLink(destination: URL(string: "https://support.apple.com/en-us/149699")!).accessibilityLabel("Apple Support").help("Apple Support")
+            Spacer()
+            if !access.isGranted {
+                ViewThatFits(in: .horizontal) {
+                    Button("Open Settings…", action: access.showGuide).fixedSize()
+                    Button("Open Settings…", systemImage: "gearshape", action: access.showGuide)
+                        .labelStyle(.iconOnly).help("Open Settings…")
+                }
+            }
+            Button("Done", action: access.dismiss).keyboardShortcut(.defaultAction).fixedSize()
+        }.padding(.horizontal, 20).padding(.vertical, 14)
     }
 
     @ViewBuilder private func addApp(startingAt number: Int) -> some View {
         step(number, "**Click +** below the list to open the file picker. If MacDirStat is already listed, turn it on instead.")
         step(number + 1, "Drag this icon into the **Open** dialog, then click **Open**.")
+        dragRow
     }
 
     private func step(_ number: Int, _ text: LocalizedStringKey) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text(number, format: .number).font(.callout.bold()).foregroundStyle(.tint)
-                .frame(width: 22, height: 22).background(Color.accentColor.opacity(0.12), in: .circle)
-            Text(text).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(number, format: .number).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 12)
+            Text(text).fixedSize(horizontal: false, vertical: true)
         }.accessibilityElement(children: .combine)
     }
 
-    private var dragTile: some View {
-        ViewThatFits(in: .horizontal) {
-            dragLabel(compact: false)
-            dragLabel(compact: true)
+    private var appLabel: some View {
+        HStack(spacing: 8) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 32, height: 32).accessibilityHidden(true)
+            Text(verbatim: Bundle.main.bundleURL.deletingPathExtension().lastPathComponent).lineLimit(1).truncationMode(.middle)
         }
-        .environment(\.layoutDirection, .leftToRight)
-        .font(.title3.weight(.semibold)).foregroundStyle(.tint)
-        .frame(height: 72)
-        .background(Color.accentColor.opacity(0.07), in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])) }
-        .overlay { AppDragSource() }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Drag this icon into the **Open** dialog, then click **Open**.")
     }
 
-    private func dragLabel(compact: Bool) -> some View {
-        let size: CGFloat = compact ? 48 : 60
-        let url = Bundle.main.bundleURL
-        return HStack(spacing: compact ? 6 : 10) {
-            if !access.onLeft { Image(systemName: "arrow.left") }
-            Spacer(minLength: 0)
-            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: size, height: size)
-            Text(verbatim: (compact ? url.deletingPathExtension() : url).lastPathComponent)
-                .font(compact ? .callout.bold() : .headline).foregroundStyle(Color.primary)
-                .lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
-            if access.onLeft { Image(systemName: "arrow.right") }
+    // The same row as in the list of System Settings. The arrow is on the side of that window and points to it.
+    private var dragRow: some View {
+        let atStart = access.onLeft == Localization.shared.state.rightToLeft
+        let arrow = Image(systemName: access.onLeft ? "arrow.right" : "arrow.left").fontWeight(.semibold).foregroundStyle(.tint).accessibilityHidden(true)
+        return HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                if atStart { arrow }
+                appLabel
+                Spacer(minLength: 0)
+                if !atStart { arrow }
+            }
+            .contentShape(.rect)
+            .overlay { AppDragSource() }
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Drag this icon into the **Open** dialog, then click **Open**.")
+            Button("Show in Finder", systemImage: "magnifyingglass.circle.fill") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Show in Finder")
         }
-        .padding(.horizontal, compact ? 8 : 14)
     }
 }
 

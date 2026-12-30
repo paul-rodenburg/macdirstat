@@ -1,5 +1,30 @@
 # MacDirStat versions
 
+## 1.1.2
+
+### Improved
+
+- The Full Disk Access guide now looks like a page of System Settings
+- New windows are higher, so New Scan fits without scrolling
+- When an update is available, Settings → Updates shows the release notes of every version after yours
+- Settings explains the difference between size on disk and file size
+
+### Fixed
+
+- In Arabic, windows, toolbars, sheets and lists now read from right to left
+- In Arabic, the divider between the list and the graph beside it follows the pointer
+- Corrected the name of the Scanning settings in Japanese and Korean
+- Refreshing the scanned folder after a search or a duplicate check no longer crashes the app
+- Damaged reports and earlier scans, extremely deep folders and impossible sizes no longer crash the app or keep it busy forever
+- Servers that send files from other folders, or the same page again and again, no longer crash or block a cloud scan
+- Names that start with an accent or contain line breaks, such as custom folder icons, work in reports, earlier scans and refreshes
+- Comparing scans is right when a file and a folder have the same name
+- Protected folders are also recognized through links and with other capitals
+- A custom cleanup that leaves a program running no longer waits for it
+- Large reports open much faster
+- Hidden folders stay dimmed after a refresh
+- Two deletions started in the same moment always run one after another
+
 ## 1.1.1
 
 ### New

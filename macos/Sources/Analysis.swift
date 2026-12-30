@@ -58,9 +58,9 @@ final class DuplicateGroup {
             if let id = clones[ObjectIdentifier(file)], !seen.insert(id).inserted { continue }
             sizes.append(disk[ObjectIdentifier(file)] ?? file.physical)
         }
-        return sizes.reduce(0, +) - (sizes.max() ?? 0)
+        return sizes.total { $0 } - (sizes.max() ?? 0)
     }
-    var physical: Int64 { files.reduce(0) { $0 + $1.physical } }
+    var physical: Int64 { files.total(\.physical) }
 }
 
 enum Duplicates {
@@ -76,11 +76,11 @@ enum Duplicates {
         let candidates = sizes.values.filter { $0.count > 1 }.flatMap { $0 }
         let head: Int64 = 128 * 1024
         // Most files with equal sizes already differ at the start.
-        progress.expect(candidates.reduce(0) { $0 + min($1.logical, head) })
+        progress.expect(candidates.total { min($0.logical, head) })
         let quick = grouped(candidates, limit: head, algorithm, progress)
         let small = quick.filter { $0.files[0].logical <= head }
         let large = quick.filter { $0.files[0].logical > head }.flatMap(\.files)
-        progress.expect(large.reduce(0) { $0 + $1.logical })
+        progress.expect(large.total(\.logical))
         let groups = small + grouped(large, limit: nil, algorithm, progress)
         guard !progress.isCancelled else { return [] }
         return groups.map { group in

@@ -1,7 +1,7 @@
 "Language" = "언어";
 "System" = "시스템";
 "New Scan" = "새로운 스캔";
-"Scanning" = "스캔 중";
+"Scanning" = "스캔";
 "What’s using your storage?" = "무엇이 저장 공간을 사용하고 있나요?";
 "Choose disks or folders to scan. You can also drop a folder here." = "스캔할 디스크나 폴더를 선택하십시오. 폴더를 여기로 드래그할 수도 있습니다.";
 "Disks" = "디스크";
@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "‘추가 정리’ 메뉴에 명령어를 추가합니다.";
 "Sizes" = "크기";
 "Measure by" = "측정 기준";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "디스크상 크기는 파일이 실제로 차지하는 공간이며, 삭제할 때 돌려받는 양과 비슷합니다. 파일 크기는 파일에 들어 있는 데이터의 양입니다.";
 "Show free space" = "여유 공간 보기";
 "Show unknown space" = "알 수 없는 공간 보기";
 "Snapshots, other volumes in the same container and items that can’t be read." = "스냅샷, 같은 컨테이너의 다른 볼륨 및 읽을 수 없는 항목입니다.";

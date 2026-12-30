@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "Diğer Temizlikler menüsüne komutlar ekleyin.";
 "Sizes" = "Boyutlar";
 "Measure by" = "Ölçüm temeli";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "Diskteki boyut, dosyaların gerçekten kapladığı alandır ve yaklaşık olarak onları sildiğinizde geri kazandığınız miktardır. Dosya boyutu, içerdikleri veri miktarıdır.";
 "Show free space" = "Boş alanı göster";
 "Show unknown space" = "Bilinmeyen alanı göster";
 "Snapshots, other volumes in the same container and items that can’t be read." = "Anlık görüntüler, aynı kapsayıcıdaki diğer disk bölümleri ve okunamayan öğeler.";

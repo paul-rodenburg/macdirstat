@@ -19,6 +19,25 @@ struct Flags: OptionSet {
     static let sharedBlocks = Flags(rawValue: 512)
 }
 
+extension Int64 {
+    // Reports, servers and sparse files can have sizes that don’t fit in a total. The app must not stop because of that.
+    func adding(_ other: Int64) -> Int64 {
+        let (sum, overflow) = addingReportingOverflow(other)
+        return overflow ? .max : sum
+    }
+}
+
+extension Sequence {
+    func total(_ size: (Element) -> Int64) -> Int64 { reduce(0) { $0.adding(size($1)) } }
+}
+
+extension String {
+    // Swift joins a slash with an accent that follows it, so names that start with one need a comparison of bytes.
+    func startsExactly(with prefix: String) -> Bool { utf8.starts(with: prefix.utf8) }
+    func dropping(_ prefix: String) -> String { String(decoding: utf8.dropFirst(prefix.utf8.count), as: UTF8.self) }
+    var pathParts: [String] { utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) } }
+}
+
 // One file or folder. A scan can hold millions of these, so paths are derived from the parents.
 final class Node {
     let name: String
@@ -45,6 +64,11 @@ final class Node {
     var isReal: Bool { kind == .file || kind == .folder || kind == .volume }
     var items: Int { Int(files) + Int(folders) }
     func size(_ logical: Bool) -> Int64 { logical ? self.logical : physical }
+    // Without the free and unknown blocks.
+    func used(_ logical: Bool) -> Int64 {
+        guard kind == .volume else { return size(logical) }
+        return max(0, size(logical) - children.total { $0.kind == .free || $0.kind == .unknown ? $0.physical : 0 })
+    }
 
     var path: String {
         if flags.contains(.root) || parent == nil { return name }
@@ -110,6 +134,11 @@ struct TypeStat: Identifiable {
     var color: UInt32 = Palette.other
     var title: String { name.isEmpty ? String(localized: "No extension") : "." + name }
     func size(_ logical: Bool) -> Int64 { logical ? self.logical : physical }
+    mutating func count(_ node: Node) {
+        files += 1
+        physical = physical.adding(node.physical)
+        logical = logical.adding(node.logical)
+    }
 }
 
 struct HardLink {
@@ -198,6 +227,9 @@ struct VolumeSpace {
 
 // The result of a scan, also while it is running. After it is handed over, only the main thread changes it, and never while a background task reads it.
 final class FileTree {
+    // Paths on a Mac or a server have at most 1024 bytes. Deeper folders only exist in damaged files, and there isn’t memory to walk through them.
+    static let deepest = 1024
+
     let root: Node
     var extensions: [String]
     var links: [ObjectIdentifier: HardLink]
@@ -244,9 +276,7 @@ final class FileTree {
 
     // Bytes that belong to files, without the free and unknown blocks.
     func used(_ logical: Bool) -> Int64 {
-        roots.reduce(0) { total, item in
-            total + item.size(logical) - item.children.reduce(0) { $1.kind == .free || $1.kind == .unknown ? $0 + $1.physical : $0 }
-        }
+        roots.total { $0.used(logical) }
     }
 
     // Rebuilds totals, order, file types and shared hard links.
@@ -291,17 +321,15 @@ final class FileTree {
                 }
                 files += 1
                 let index = Int(child.type)
-                stats[index].files += 1
-                stats[index].physical += child.physical
-                stats[index].logical += child.logical
+                stats[index].count(child)
             } else {
                 total(child, stats, &seen, &counter)
                 files += child.files
                 folders += child.folders + 1
             }
             if child.flags.contains(.unreadable) { unreadable += 1 }
-            physical += child.physical
-            size += child.logical
+            physical = physical.adding(child.physical)
+            size = size.adding(child.logical)
         }
         if let space = spaces[ObjectIdentifier(node)] {
             func add(_ kind: Kind, _ bytes: Int64) {
@@ -310,8 +338,8 @@ final class FileTree {
                 item.physical = bytes
                 item.logical = bytes
                 node.children.append(item)
-                physical += bytes
-                size += bytes
+                physical = physical.adding(bytes)
+                size = size.adding(bytes)
             }
             let hidden = space.total - space.free - physical
             if showUnknown, hidden > 0 { add(.unknown, hidden) }
@@ -356,9 +384,7 @@ final class FileTree {
             folder.node.flags.formUnion(folder.flags)
             for child in folder.children where child.isLeaf {
                 let index = Int(child.type)
-                stats[index].files += 1
-                stats[index].physical += child.physical
-                stats[index].logical += child.logical
+                stats[index].count(child)
             }
             for child in folder.reading { reading[ObjectIdentifier(child)] = Reading() }
             let part = 1 / Double(folder.reading.count + 1)
@@ -367,8 +393,8 @@ final class FileTree {
             let inside = folder.children.count - folder.files
             var node: Node? = folder.node
             while let current = node {
-                current.physical += folder.physical
-                current.logical += folder.logical
+                current.physical = current.physical.adding(folder.physical)
+                current.logical = current.logical.adding(folder.logical)
                 current.files += Int32(folder.files)
                 current.folders += Int32(inside)
                 let id = ObjectIdentifier(current)
@@ -426,7 +452,8 @@ final class FileTree {
             fresh.modified = scan.root.modified
             fresh.owner = scan.root.owner
             fresh.mode = scan.root.mode
-            fresh.flags = scan.root.flags.subtracting(.root)
+            // Only the folder around it tells that a folder is hidden.
+            fresh.flags = scan.root.flags.subtracting(.root).union(old.flags.intersection(.hidden))
         }
         scan.removed.append(scan.root)
         removed.append(old)
@@ -442,13 +469,14 @@ final class FileTree {
     }
 
     func find(_ path: String) -> Node? {
+        let parts = path.pathParts
         for start in roots {
             if path == start.name { return start }
-            let prefix = start.name == "/" ? "/" : start.name + "/"
-            guard path.hasPrefix(prefix) else { continue }
+            let prefix = start.name.pathParts
+            guard path.utf8.first == start.name.utf8.first, parts.starts(with: prefix) else { continue }
             var node = start
             var found = true
-            for part in path.dropFirst(prefix.count).split(separator: "/") {
+            for part in parts.dropFirst(prefix.count) {
                 guard let next = node.children.first(where: { $0.name == part }) else { found = false; break }
                 node = next
             }

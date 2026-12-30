@@ -31,11 +31,26 @@ enum History {
         return lock.withLock { read() }.filter { wanted == nil || $0.paths.sorted() == wanted }.sorted { $0.date > $1.date }
     }
 
+    // Works with bytes, because Swift sees a return and a new line as one character. Icons of folders have a name that ends with a return.
+    private static let slash = UInt8(ascii: "\\"), line = UInt8(ascii: "\n"), tab = UInt8(ascii: "\t"), letter = UInt8(ascii: "n")
+    private static func escaped(_ name: String) -> String {
+        guard name.utf8.contains(where: { $0 == slash || $0 == line }) else { return name }
+        return String(decoding: name.utf8.flatMap { $0 == slash ? [slash, slash] : $0 == line ? [slash, letter] : [$0] }, as: UTF8.self)
+    }
+
+    private static func original(_ name: some Sequence<UInt8>) -> String {
+        var bytes = [UInt8](), escaped = false
+        for byte in name {
+            if escaped { bytes.append(byte == letter ? line : byte); escaped = false } else if byte == slash { escaped = true } else { bytes.append(byte) }
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     // Call this where the tree can’t change. The result can be written on any thread.
     static func rows(_ tree: FileTree) -> String {
         var text = ""
         func add(_ node: Node, _ depth: Int) {
-            let name = node.name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\n", with: "\\n")
+            let name = escaped(node.name)
             text += "\(depth)\t\(node.kind.rawValue)\t\(node.physical)\t\(node.logical)\t\(node.modified)\t\(node.files)\t\(node.folders)\t\(name)\n"
             for child in node.children where child.isReal && max(child.physical, child.logical) >= minimum { add(child, depth + 1) }
         }
@@ -76,17 +91,16 @@ enum History {
         let damaged = AppError(String(localized: "This earlier scan can’t be read."))
         guard let data = try? (NSData(contentsOf: file(entry.id)).decompressed(using: .lzfse)) as Data else { throw damaged }
         var open = [Node]()
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            let parts = line.split(separator: "\t", maxSplits: 7, omittingEmptySubsequences: false)
-            guard parts.count == 8, let depth = Int(parts[0]), depth <= open.count, depth > 0 || open.isEmpty, let kind = UInt8(parts[1]).flatMap(Kind.init),
-                  let physical = Int64(parts[2]), let logical = Int64(parts[3]) else { throw damaged }
-            var name = "", escaped = false
-            for letter in parts[7] {
-                if escaped { name.append(letter == "n" ? "\n" : letter); escaped = false } else if letter == "\\" { escaped = true } else { name.append(letter) }
-            }
-            let node = Node(name, kind)
-            (node.physical, node.logical, node.modified) = (physical, logical, Int64(parts[4]) ?? 0)
-            (node.files, node.folders) = (Int32(parts[5]) ?? 0, Int32(parts[6]) ?? 0)
+        for row in data.split(separator: line) {
+            let parts = row.split(separator: tab, maxSplits: 7, omittingEmptySubsequences: false)
+            guard parts.count == 8 else { throw damaged }
+            let numbers = parts.prefix(7).map { Int64(String(decoding: $0, as: UTF8.self)) ?? -1 }
+            let depth = Int(numbers[0])
+            guard open.isEmpty ? depth == 0 : (1...open.count).contains(depth), depth < FileTree.deepest, let kind = UInt8(exactly: numbers[1]).flatMap(Kind.init),
+                  numbers[2] >= 0, numbers[3] >= 0 else { throw damaged }
+            let node = Node(original(parts[7]), kind)
+            (node.physical, node.logical, node.modified) = (numbers[2], numbers[3], numbers[4])
+            (node.files, node.folders) = (Int32(clamping: max(0, numbers[5])), Int32(clamping: max(0, numbers[6])))
             open.removeLast(open.count - depth)
             if let parent = open.last { node.parent = parent; parent.children.append(node) }
             if open.isEmpty || open.last?.kind == .computer { node.flags.insert(.root) }
@@ -138,12 +152,9 @@ enum Comparison {
     static func run(_ old: FileTree, _ new: FileTree, logical: Bool, progress: TaskProgress) -> [Difference] {
         // A scan from the history leaves out small items, so small changes would be guesses.
         let minimum = max(old.minimum, new.minimum, 1)
-        func size(_ node: Node) -> Int64 {
-            node.size(logical) - node.children.reduce(0) { $1.kind == .free || $1.kind == .unknown ? $0 + $1.physical : $0 }
-        }
         func compare(_ left: Node?, _ right: Node?, _ path: String) -> Difference? {
             guard !progress.isCancelled, let node = right ?? left else { return nil }
-            let before = left.map(size) ?? 0, after = right.map(size) ?? 0
+            let before = left?.used(logical) ?? 0, after = right?.used(logical) ?? 0
             guard max(before, after) >= minimum else { return nil }
             var children = [Difference]()
             // The contents of a new or removed folder all changed in the same way, so the folder says enough.
@@ -159,12 +170,14 @@ enum Comparison {
         return roots.compactMap { compare($0, $1, ($1 ?? $0)!.name) }.sorted { abs($0.change) > abs($1.change) }
     }
 
+    private struct Key: Hashable { let name: String; let leaf: Bool }
+
     private static func pairs(_ old: [Node], _ new: [Node]) -> [(Node?, Node?)] {
-        var known = [String: Node](minimumCapacity: old.count)
-        for node in old where node.isReal { known[node.name] = node }
-        var result: [(Node?, Node?)] = new.filter(\.isReal).map { (known.removeValue(forKey: $0.name), $0) }
-        for node in old where known[node.name] === node { result.append((node, nil)) }
-        return result
+        // A server can have several items with the same name, such as a file and a folder.
+        var known = [Key: [Node]](minimumCapacity: old.count)
+        for node in old.reversed() where node.isReal { known[Key(name: node.name, leaf: node.isLeaf), default: []].append(node) }
+        let result: [(Node?, Node?)] = new.filter(\.isReal).map { (known[Key(name: $0.name, leaf: $0.isLeaf)]?.popLast(), $0) }
+        return result + known.values.joined().map { ($0, nil) }
     }
 
     // The deepest folders that grew by at least this much, so a message can name the cause instead of the whole disk.

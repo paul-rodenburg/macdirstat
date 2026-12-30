@@ -65,6 +65,25 @@ struct MacRelease: Decodable, Identifiable {
         }
     }
 
+    // The notes of every release after the installed build, up to and including the newest one. Newest first.
+    static func notes(_ releases: [MacRelease], after installed: String, upTo newest: String) -> [VersionNote] {
+        releases.filter { release in
+            guard let build = release.build else { return false }
+            return older(installed, build) && !older(newest, build)
+        }
+        .sorted { older($1.build!, $0.build!) }
+        .compactMap { release in
+            // The build 1.2.0 is shown as 1.2, as in versions.md.
+            let build = release.build!, version = build.hasSuffix(".0") ? String(build.dropLast(2)) : build
+            var lines = (release.body ?? "").components(separatedBy: .newlines)
+            // The version is shown above the notes already.
+            if let first = lines.firstIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+               lines[first].wholeMatch(of: /\s*#+\s*v?\d+(\.\d+)+\s*/) != nil { lines.removeSubrange(...first) }
+            let text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : VersionNote(version: version, markdown: text)
+        }
+    }
+
     var image: URL? {
         guard let build else { return nil }
         return files.appendingPathComponent("MacDirStat-\(build)-macOS.dmg")

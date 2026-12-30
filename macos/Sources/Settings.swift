@@ -53,7 +53,7 @@ struct SettingsItem: Identifiable, Hashable {
     static let all: [SettingsItem] = [
         .init(tab: .general, title: "Language"),
         .init(tab: .general, title: "Welcome to MacDirStat", more: ["Onboarding", "Get Started"]),
-        .init(tab: .general, title: "Measure by", more: ["Sizes", "Size on disk", "File size"]),
+        .init(tab: .general, title: "Measure by", more: ["Sizes", "Size on disk", "File size", "Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain."]),
         .init(tab: .general, title: "Show free space"),
         .init(tab: .general, title: "Show unknown space", more: ["Snapshots, other volumes in the same container and items that can’t be read."]),
         .init(tab: .general, title: "Ask before moving items to the Trash"),
@@ -195,6 +195,14 @@ struct SettingsView: View {
     @State private var versions = false
     @State private var finderMenu = FIFinderSyncController.isExtensionEnabled
 
+    private var back: some View {
+        Button("Back", systemImage: "chevron.backward") { navigation.back() }.disabled(!navigation.canGoBack).keyboardShortcut("[").help("Back")
+    }
+
+    private var forward: some View {
+        Button("Forward", systemImage: "chevron.forward") { navigation.forward() }.disabled(!navigation.canGoForward).keyboardShortcut("]").help("Forward")
+    }
+
     var body: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
             sidebar
@@ -227,16 +235,22 @@ struct SettingsView: View {
             .toolbar(removing: scrolled ? nil : .title)
             .toolbar {
                 ToolbarItemGroup(placement: .navigation) {
-                    Button("Back", systemImage: "chevron.left") { navigation.back() }.disabled(!navigation.canGoBack).keyboardShortcut("[").help("Back")
-                    Button("Forward", systemImage: "chevron.right") { navigation.forward() }.disabled(!navigation.canGoForward).keyboardShortcut("]").help("Forward")
+                    // The toolbar keeps the direction that the app started with.
+                    if Localization.shared.state.rightToLeft == (NSApp.userInterfaceLayoutDirection == .rightToLeft) {
+                        back
+                        forward
+                    } else {
+                        forward
+                        back
+                    }
                 }
             }
             .onChange(of: navigation.tab) { scrolled = false }
         }
         .frame(minWidth: 700, minHeight: 480)
-        .sheet(isPresented: $notes) { ReleaseNotes(update: updates.note) }
-        .sheet(isPresented: $welcome) { WelcomeView() }
-        .sheet(isPresented: $versions, onDismiss: { updates.recovery = false }) { VersionBrowser(updates: updates) }
+        .sheet(isPresented: $notes) { ReleaseNotes(updates: updates.notes).modifier(LanguageEnvironment()) }
+        .sheet(isPresented: $welcome) { WelcomeView().modifier(LanguageEnvironment()) }
+        .sheet(isPresented: $versions, onDismiss: { updates.recovery = false }) { VersionBrowser(updates: updates).modifier(LanguageEnvironment()) }
         .onChange(of: updates.recovery, initial: true) { if updates.recovery { versions = true } }
         .onChange(of: cleanups) { CustomCleanup.save(cleanups) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -272,9 +286,12 @@ struct SettingsView: View {
                 }.setting("Welcome to MacDirStat")
             }
             Section("Sizes") {
-                Picker("Measure by", selection: $logical) {
+                Picker(selection: $logical) {
                     Text("Size on disk").tag(false)
                     Text("File size").tag(true)
+                } label: {
+                    Text("Measure by")
+                    Text("Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain.")
                 }.setting("Measure by")
                 Toggle("Show free space", isOn: $free).setting("Show free space")
                 Toggle(isOn: $unknown) {
@@ -312,6 +329,16 @@ struct SettingsView: View {
                 if updates.working { ProgressView(value: updates.fraction).progressViewStyle(.linear) }
                 Toggle("Install updates automatically", isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic)).disabled(!updates.supportsInstallation).setting("Install updates automatically")
                 Toggle("Include prereleases", isOn: $prereleases).setting("Include prereleases")
+            }
+            if !updates.notes.isEmpty {
+                Section("Release notes") {
+                    ForEach(updates.notes) { note in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Version \(note.version)").font(.title3.bold())
+                            MarkdownText(note.markdown)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+                    }
+                }
             }
             Section {
                 LabeledContent("Release notes") { Button("View…") { notes = true } }.setting("Release notes")
@@ -450,16 +477,16 @@ struct MarkdownText: View {
 }
 
 struct ReleaseNotes: View {
-    let update: VersionNote?
+    let updates: [VersionNote]
     @Environment(\.dismiss) private var dismiss
     @State private var selection = ""
     private let history = VersionNote.history()
 
     var body: some View {
-        let all = (update.map { new in history.contains { $0.version == new.version } ? [] : [new] } ?? []) + history
+        let new = updates.filter { update in !history.contains { $0.version == update.version } }, all = new + history
         VStack(alignment: .leading, spacing: 14) {
             Picker("Version", selection: $selection) {
-                ForEach(all) { Text($0.version + ($0.version == update?.version && $0.version != VersionNote.current ? " (Available)" : "")).tag($0.version) }
+                ForEach(Array(all.enumerated()), id: \.element.id) { index, item in Text(item.version + (index < new.count ? " (Available)" : "")).tag(item.version) }
             }.fixedSize()
             ScrollView { MarkdownText(all.first { $0.version == selection }?.markdown ?? "").frame(maxWidth: .infinity, alignment: .leading) }
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }

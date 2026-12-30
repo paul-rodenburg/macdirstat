@@ -1,7 +1,7 @@
 "Language" = "言語";
 "System" = "システム";
 "New Scan" = "新規スキャン";
-"Scanning" = "スキャン中";
+"Scanning" = "スキャン";
 "What’s using your storage?" = "何がストレージを使っていますか？";
 "Choose disks or folders to scan. You can also drop a folder here." = "スキャンするディスクまたはフォルダを選択してください。ここにフォルダをドロップすることもできます。";
 "Disks" = "ディスク";
@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "“その他のクリーンアップ”メニューにコマンドを追加します。";
 "Sizes" = "サイズ";
 "Measure by" = "計測基準";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "「ディスク上のサイズ」はファイルが実際に使用している領域で、削除したときに戻る量の目安です。「ファイルサイズ」はファイルに含まれるデータの量です。";
 "Show free space" = "空き領域を表示";
 "Show unknown space" = "不明な領域を表示";
 "Snapshots, other volumes in the same container and items that can’t be read." = "スナップショット、同じコンテナ内のほかのボリューム、読み出せない項目。";

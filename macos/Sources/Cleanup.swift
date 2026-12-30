@@ -23,18 +23,24 @@ struct CustomCleanup: Codable, Identifiable, Equatable {
 
     // The path is an argument, never part of the script, so special characters in names are harmless.
     func run(_ path: String) throws {
-        let process = Process(), errors = Pipe()
+        // A file instead of a pipe, because a program that the command leaves running would keep a pipe open.
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("MacDirStat-" + UUID().uuidString)
+        guard FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
+        defer { try? FileManager.default.removeItem(at: log) }
+        let process = Process(), errors = try FileHandle(forUpdating: log)
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         process.arguments = ["-c", command, title, path]
         var isFolder: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
         guard exists else { throw AppError(String(localized: "“\(path)” no longer exists.")) }
         process.currentDirectoryURL = URL(fileURLWithPath: isFolder.boolValue ? path : (path as NSString).deletingLastPathComponent)
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errors
         try process.run()
-        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
+        try errors.seek(toOffset: 0)
+        let message = String(decoding: try errors.read(upToCount: 4096) ?? Data(), as: UTF8.self)
         guard process.terminationStatus == 0 else {
             throw AppError(message.isEmpty ? String(localized: "The command ended with code \(process.terminationStatus).") : String(message.prefix(600)))
         }
@@ -42,7 +48,8 @@ struct CustomCleanup: Codable, Identifiable, Equatable {
 }
 
 enum Cleanup {
-    private static let system = ["/System", "/usr", "/bin", "/sbin", "/private", "/dev", "/Volumes", "/Library", "/Applications", "/Users", "/cores", "/etc", "/var", "/tmp", "/opt"]
+    private static let system: Set<String> = ["/", "/system", "/usr", "/bin", "/sbin", "/private", "/dev", "/volumes", "/library", "/applications", "/users", "/cores", "/etc", "/var", "/tmp", "/opt",
+                                              "/private/etc", "/private/var", "/private/tmp", "/private/var/db", "/private/var/folders"]
 
     // Scan locations, home folders and the folders that macOS needs are never deleted.
     static func isProtected(_ node: Node) -> Bool {
@@ -52,14 +59,30 @@ enum Cleanup {
     }
 
     static func isProtected(path: String) -> Bool {
-        let clean = path.hasPrefix("/System/Volumes/Data/") ? String(path.dropFirst("/System/Volumes/Data".count)) : path
-        let home = NSHomeDirectory()
-        if clean == "/" || system.contains(clean) || clean == home || home.hasPrefix(clean + "/") { return true }
-        if clean.hasPrefix("/System/") || clean.hasPrefix("/bin/") || clean.hasPrefix("/sbin/") { return true }
-        if clean.hasPrefix("/usr/") && !clean.hasPrefix("/usr/local/") { return true }
-        if (clean as NSString).deletingLastPathComponent == "/Users" { return true }
-        return ["Library", "Documents", "Desktop", "Downloads", "Library/Application Support", "Library/Preferences", "Library/Keychains", "Library/Containers"]
+        let clean = location(path), home = location(NSHomeDirectory())
+        if system.contains(clean) || clean == home || home.startsExactly(with: clean + "/") { return true }
+        if ["/system/", "/bin/", "/sbin/"].contains(where: clean.startsExactly) { return true }
+        if clean.startsExactly(with: "/usr/") && !clean.startsExactly(with: "/usr/local/") { return true }
+        if (clean as NSString).deletingLastPathComponent == "/users" { return true }
+        return ["library", "documents", "desktop", "downloads", "library/application support", "library/preferences", "library/keychains", "library/containers"]
             .contains { clean == home + "/" + $0 }
+    }
+
+    // One spelling for each place. Paths can lead there through links, with other capitals or with extra parts such as "..".
+    // The item itself can be a link, which is safe to delete.
+    private static func location(_ path: String) -> String {
+        func resolved(_ path: String) -> String? {
+            guard let result = realpath(path, nil) else { return nil }
+            defer { free(result) }
+            return String(cString: result)
+        }
+        let parts = path.pathParts.filter { $0 != "." }
+        var result = "/" + parts.joined(separator: "/")
+        if parts.last == ".." { result = resolved(path) ?? result }
+        else if let last = parts.last, let folder = resolved("/" + parts.dropLast().joined(separator: "/")) { result = (folder == "/" ? "" : folder) + "/" + last }
+        result = result.lowercased()
+        let data = "/system/volumes/data"
+        return result.startsExactly(with: data + "/") ? result.dropping(data) : result
     }
 
     // Leaves out items inside other selected folders.

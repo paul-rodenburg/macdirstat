@@ -89,6 +89,13 @@ final class Localization: Observable, @unchecked Sendable {
         changed?(old, next.bundle)
     }
 
+    // macOS places the window buttons and toolbars by the language of the Mac, not by that of the app. This only lasts until the app quits.
+    static func setDirection() {
+        var values = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        for key in ["AppleTextDirection", "NSForceRightToLeftWritingDirection"] { values[key] = shared.state.rightToLeft }
+        UserDefaults.standard.setVolatileDomain(values, forName: UserDefaults.argumentDomain)
+    }
+
     static var bundle: Bundle { shared.state.bundle }
     static var locale: Locale { shared.state.locale }
     static func text(_ key: String) -> String { bundle.localizedString(forKey: key, value: key, table: nil) }

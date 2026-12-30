@@ -128,7 +128,7 @@ struct CloudSection: View {
                             CloudTarget.save(connections)
                         }
                     }.labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    Button("Scan", systemImage: "arrow.right.circle.fill") {
+                    Button("Scan", systemImage: "arrow.forward.circle.fill") {
                         if let secret = CloudCredentials.load(target) { session.scan(target, secret) } else { edit(target) }
                     }.labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3).help("Scan \(target.name)")
                 }.padding(.leading, 42).padding(.trailing, 14).padding(.vertical, 7)

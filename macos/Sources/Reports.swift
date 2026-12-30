@@ -57,7 +57,7 @@ enum Reports {
         var time = time_t(seconds), parts = tm()
         gmtime_r(&time, &parts)
         func two(_ value: Int32) -> String { value < 10 ? "0\(value)" : "\(value)" }
-        return "\(parts.tm_year + 1900)-\(two(parts.tm_mon + 1))-\(two(parts.tm_mday))T\(two(parts.tm_hour)):\(two(parts.tm_min)):\(two(parts.tm_sec))Z"
+        return "\(Int(parts.tm_year) + 1900)-\(two(parts.tm_mon + 1))-\(two(parts.tm_mday))T\(two(parts.tm_hour)):\(two(parts.tm_min)):\(two(parts.tm_sec))Z"
     }
 
     private static func write(_ url: URL, _ columns: [String], _ rows: ((([String], Set<Int>) throws -> Void)) throws -> Void) throws {
@@ -196,6 +196,15 @@ enum Reports {
         private var links = [ObjectIdentifier: HardLink]()
         private var spaces = [ObjectIdentifier: VolumeSpace]()
         private var incomplete = false
+        private var owners = [String: UInt32]()
+
+        // Asking macOS for each row would make a large report slow.
+        private mutating func owner(_ name: String) -> UInt32 {
+            if let id = owners[name] { return id }
+            let id = name.isEmpty ? UInt32(bitPattern: -2) : getpwnam(name)?.pointee.pw_uid ?? UInt32(name) ?? UInt32(bitPattern: -2)
+            owners[name] = id
+            return id
+        }
 
         mutating func add(_ row: [String]) throws {
             let path = row[0]
@@ -215,9 +224,10 @@ enum Reports {
                 open = [(root!, "")]
                 return
             }
-            while let last = open.last, last.node.kind != .computer, !path.hasPrefix(last.prefix) { open.removeLast() }
+            while let last = open.last, last.node.kind != .computer, !path.startsExactly(with: last.prefix) { open.removeLast() }
             let parent = open.last
             if root != nil && parent == nil { throw AppError(String(localized: "The report contains an item without a folder.")) }
+            guard open.count < FileTree.deepest else { throw AppError(String(localized: "The report contains an invalid row.")) }
             let isRoot = parent == nil || parent!.node.kind == .computer
             // Free and unknown space are calculated again from the volume.
             if kind == .free || kind == .unknown {
@@ -228,15 +238,15 @@ enum Reports {
                 return
             }
             // Windows reports use backslashes.
-            let separator = path.hasPrefix("/") || !path.contains("\\") ? "/" : "\\"
-            let trimmed = path.count > 1 && path.hasSuffix(separator) ? String(path.dropLast()) : path
-            let node = Node(isRoot ? trimmed : String(trimmed.dropFirst(parent!.prefix.count)), kind)
+            let separator = path.utf8.first == UInt8(ascii: "/") || !path.utf8.contains(UInt8(ascii: "\\")) ? "/" : "\\"
+            let trimmed = path.utf8.count > 1 && path.utf8.last == separator.utf8.first ? String(path.dropLast()) : path
+            let node = Node(isRoot ? trimmed : trimmed.dropping(parent!.prefix), kind)
             guard isRoot || !node.name.isEmpty else { throw AppError(String(localized: "The report contains an invalid row.")) }
             node.logical = logical
             node.physical = physical
             node.modified = time(row[6])
             node.mode = Reports.mode(row[5])
-            node.owner = row[9].isEmpty ? UInt32(bitPattern: -2) : getpwnam(row[9])?.pointee.pw_uid ?? UInt32(row[9]) ?? UInt32(bitPattern: -2)
+            node.owner = owner(row[9])
             if isRoot { node.flags.insert(.root) }
             if bits & Bits.symlink != 0 { node.flags.insert(.symlink) }
             if bits & Bits.cloud != 0 { node.flags.insert(.cloudOnly) }
@@ -250,7 +260,7 @@ enum Reports {
                     node.flags.insert(.hardlink)
                     links[ObjectIdentifier(node)] = HardLink(device: 0, inode: inode, physical: physical)
                 }
-            } else { open.append((node, trimmed.hasSuffix(separator) ? trimmed : trimmed + separator)) }
+            } else { open.append((node, trimmed.utf8.last == separator.utf8.first ? trimmed : trimmed + separator)) }
         }
 
         private func time(_ text: String) -> Int64 {
@@ -266,7 +276,7 @@ enum Reports {
             withLargeStack { tree.recompute(logical: false, free: false, unknown: false) }
             for (id, space) in spaces {
                 guard let volume = tree.roots.first(where: { ObjectIdentifier($0) == id }) else { continue }
-                tree.spaces[id] = VolumeSpace(total: volume.physical + space.free + space.total, free: space.free)
+                tree.spaces[id] = VolumeSpace(total: volume.physical.adding(space.free).adding(space.total), free: space.free)
             }
             tree.incomplete = incomplete
             tree.imported = true
@@ -275,10 +285,10 @@ enum Reports {
     }
 
     private static func mode(_ text: String) -> UInt16 {
-        guard text.utf8.count == 10 else { return 0 }
-        var result: UInt16 = 0
-        for (index, letter) in text.dropFirst().enumerated() where letter != "-" && letter != "S" && letter != "T" { result |= 1 << UInt16(8 - index) }
         let letters = Array(text)
+        guard letters.count == 10 else { return 0 }
+        var result: UInt16 = 0
+        for (index, letter) in letters.dropFirst().enumerated() where letter != "-" && letter != "S" && letter != "T" { result |= 1 << UInt16(8 - index) }
         if "sS".contains(letters[3]) { result |= 0o4000 }
         if "sS".contains(letters[6]) { result |= 0o2000 }
         if "tT".contains(letters[9]) { result |= 0o1000 }

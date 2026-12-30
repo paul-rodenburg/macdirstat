@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "أضف أوامر إلى قائمة ”المزيد من عمليات التنظيف“.";
 "Sizes" = "الأحجام";
 "Measure by" = "القياس حسب";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "الحجم على القرص هو المساحة التي تشغلها الملفات فعليًا، وهو تقريبًا ما تستعيده عند حذفها. حجم الملف هو مقدار البيانات التي تحتويها.";
 "Show free space" = "إظهار المساحة المتوفرة";
 "Show unknown space" = "إظهار المساحة غير المعروفة";
 "Snapshots, other volumes in the same container and items that can’t be read." = "اللقطات ووحدات التخزين الأخرى في الحاوية نفسها والعناصر التي لا يمكن قراءتها.";

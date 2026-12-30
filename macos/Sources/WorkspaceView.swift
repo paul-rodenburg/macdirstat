@@ -71,13 +71,15 @@ struct WorkspaceView: View {
         }
         .quickLookPreview($session.previewURL, in: session.previewURL == nil ? [] : session.real.prefix(100).map(\.url))
         .sheet(item: $session.sheet) { sheet in
-            switch sheet {
-            case .welcome: WelcomeView(firstLaunch: true)
-            case .device: DevicePicker(session: session)
-            case .cloud: CloudSheet(session: session)
-            case .search: SearchSheet(session: session)
-            case .dates: DatesSheet(session: session)
-            }
+            Group {
+                switch sheet {
+                case .welcome: WelcomeView(firstLaunch: true)
+                case .device: DevicePicker(session: session)
+                case .cloud: CloudSheet(session: session)
+                case .search: SearchSheet(session: session)
+                case .dates: DatesSheet(session: session)
+                }
+            }.modifier(LanguageEnvironment())
         }
         .alert("MacDirStat", isPresented: Binding(get: { session.error != nil }, set: { if !$0 { session.error = nil } })) {
             Button("OK") {}
@@ -351,6 +353,7 @@ struct SplitPane<First: View, Second: View>: View {
     @Binding var fraction: Double
     @ViewBuilder let first: First
     @ViewBuilder let second: Second
+    @Environment(\.layoutDirection) private var direction
 
     var body: some View {
         GeometryReader { geometry in
@@ -370,7 +373,8 @@ struct SplitPane<First: View, Second: View>: View {
                 .contentShape(.rect)
                 .pointerStyle(vertical ? .rowResize : .columnResize)
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("split")).onChanged {
-                    let center = vertical ? $0.location.y : $0.location.x
+                    // The pointer is measured from the left, also when the first part is on the right.
+                    let center = vertical ? $0.location.y : direction == .rightToLeft ? geometry.size.width - $0.location.x : $0.location.x
                     fraction = sizing.fraction(at: center - sizing.handle / 2)
                 })
                 .accessibilityElement().accessibilityLabel("Divider")
@@ -420,7 +424,7 @@ struct PathBar: View {
             if let node {
                 let parts = chain(node)
                 ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                    if index > 0 { Image(systemName: "chevron.compact.right").foregroundStyle(.tertiary) }
+                    if index > 0 { Image(systemName: "chevron.compact.forward").foregroundStyle(.tertiary) }
                     Button { session.select(part) } label: {
                         HStack(spacing: 4) {
                             Image(nsImage: Icons.image(part)).resizable().frame(width: 14, height: 14)

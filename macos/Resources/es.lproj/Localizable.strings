@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "Añade comandos al menú “Más limpiezas”.";
 "Sizes" = "Tamaños";
 "Measure by" = "Medir por";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "El tamaño en disco es el espacio que los archivos ocupan realmente y, más o menos, lo que recuperas al eliminarlos. El tamaño del archivo es la cantidad de datos que contienen.";
 "Show free space" = "Mostrar espacio libre";
 "Show unknown space" = "Mostrar espacio desconocido";
 "Snapshots, other volumes in the same container and items that can’t be read." = "Instantáneas, otros volúmenes del mismo contenedor e ítems que no se pueden leer.";

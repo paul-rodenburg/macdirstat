@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "Dodajte ukaze v meni Več čiščenj.";
 "Sizes" = "Velikosti";
 "Measure by" = "Meri po";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "Velikost na disku je prostor, ki ga datoteke res zasedajo, in približno toliko, kolikor dobite nazaj, ko jih izbrišete. Velikost datoteke je količina podatkov, ki jih vsebujejo.";
 "Show free space" = "Prikaži prost prostor";
 "Show unknown space" = "Prikaži neznan prostor";
 "Snapshots, other volumes in the same container and items that can’t be read." = "Posnetki, drugi nosilci v istem vsebniku in elementi, ki jih ni mogoče prebrati.";

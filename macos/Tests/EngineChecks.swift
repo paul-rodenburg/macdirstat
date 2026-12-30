@@ -19,6 +19,12 @@ import AppKit
     }
 
     static func main() throws {
+        if CommandLine.arguments[1] == "--case" { try StressChecks.runCase(Int(CommandLine.arguments[2])!, CommandLine.arguments[3]) }
+        if CommandLine.arguments[1] == "--stress" {
+            let failed = StressChecks.runAll(CommandLine.arguments[2])
+            print(failed == 0 ? "Stress checks passed" : "\(failed) stress checks failed")
+            exit(failed == 0 ? 0 : 1)
+        }
         let work = CommandLine.arguments[1]
         let base = work + "/scan"
         try files(base)

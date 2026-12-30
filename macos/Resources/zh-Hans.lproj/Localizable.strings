@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "将命令添加到“更多清理”菜单。";
 "Sizes" = "大小";
 "Measure by" = "测量方式";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "“磁盘上的大小”是文件实际占用的空间，也大致是删除后释放的空间。“文件大小”是文件包含的数据量。";
 "Show free space" = "显示可用空间";
 "Show unknown space" = "显示未知空间";
 "Snapshots, other volumes in the same container and items that can’t be read." = "快照、同一容器中的其他宗卷和无法读取的项目。";

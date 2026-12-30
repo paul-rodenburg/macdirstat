@@ -144,7 +144,7 @@ private struct LocationRow: View {
                     ProgressView(value: used).tint(used > 0.9 ? .red : .accentColor).accessibilityLabel("Used space")
                 }
             }
-            Button("Scan", systemImage: "arrow.right.circle.fill", action: scan).labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3)
+            Button("Scan", systemImage: "arrow.forward.circle.fill", action: scan).labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3)
                 .opacity(hovering ? 1 : 0).help("Scan \(item.name)")
         }
         .padding(.horizontal, 14).padding(.vertical, item.space == nil ? 7 : 11)

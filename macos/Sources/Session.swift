@@ -142,7 +142,7 @@ final class Session {
         progress = ScanProgress()
         isCloudFolder = paths.allSatisfy { path in ["/Library/Mobile Documents/", "/Library/CloudStorage/"].contains { path.hasPrefix(NSHomeDirectory() + $0) } }
         let spaces = paths.map(Volumes.space)
-        expected = spaces.contains { $0 == nil } ? nil : spaces.reduce(0) { $0 + $1!.total - $1!.free }
+        expected = spaces.contains { $0 == nil } ? nil : spaces.total { $0!.total - $0!.free }
         phase = .scanning
         Recents.shared.add(paths)
         let logical = logical
@@ -276,9 +276,16 @@ final class Session {
 
     private func show(_ result: FileTree) {
         scanner = nil
+        let old = tree === result ? nil : tree
         tree = result
         phase = .ready
+        if let old {
+            // Items only know their folders while their scan exists, so nothing may keep items of the old one.
+            old.root.flags.insert(.removed)
+            (duplicates, results, findings, unused, used, comparison) = (nil, nil, nil, nil, [:], nil)
+        }
         updated()
+        if let old { release(old) }
         settle()
     }
 

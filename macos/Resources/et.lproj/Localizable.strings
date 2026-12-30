@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "Lisa käske menüüsse Rohkem puhastusi.";
 "Sizes" = "Suurused";
 "Measure by" = "Mõõtmise alus";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "Suurus kettal on ruum, mida failid tegelikult võtavad, ja umbes see, mille kustutamisel tagasi saad. Faili suurus näitab, kui palju andmeid need sisaldavad.";
 "Show free space" = "Näita vaba ruumi";
 "Show unknown space" = "Näita tundmatut ruumi";
 "Snapshots, other volumes in the same container and items that can’t be read." = "Hetktõmmised, sama konteineri teised köited ja üksused, mida ei saa lugeda.";

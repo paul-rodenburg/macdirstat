@@ -180,7 +180,8 @@ final class DeletionQueue {
     // MARK: Work
 
     private func start() {
-        guard current == nil, items.contains(where: { $0.state == .waiting }) else { return }
+        // The activity lasts from here until the last item, so there is never a second worker.
+        guard activity == nil, items.contains(where: { $0.state == .waiting }) else { return }
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Deleting files")
         Task {
             while let index = items.firstIndex(where: { $0.state == .waiting }) {
@@ -283,6 +284,7 @@ struct DeletionBar: View {
                 ForEach(queue.pending) { DeletionRow(item: $0) }
                 ForEach(queue.results.reversed()) { DeletionRow(item: $0) }
             }.scrollContentBackground(.hidden).frame(width: 420, height: min(320, CGFloat(queue.pending.count + queue.results.count) * 56 + 24))
+                .modifier(LanguageEnvironment())
         }
     }
 }

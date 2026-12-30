@@ -188,7 +188,7 @@ struct MenuBarView: View {
                         }
                         ProgressView(value: disk.used).tint(disk.used > 0.9 ? .red : .accentColor).accessibilityLabel("Used space")
                     }
-                    Button("Scan \(disk.name)", systemImage: "arrow.right.circle.fill") { open { Router.shared.scan([disk.path], newWindow: true) } }
+                    Button("Scan \(disk.name)", systemImage: "arrow.forward.circle.fill") { open { Router.shared.scan([disk.path], newWindow: true) } }
                         .labelStyle(.iconOnly).buttonStyle(.borderless).font(.title3).help("Scan \(disk.name)")
                 }
             }

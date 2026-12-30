@@ -1,5 +1,15 @@
 import Foundation
 
+extension statfs {
+    // Network and cloud disks can report sizes that are too large to count, or more free than total space.
+    private func bytes(_ blocks: UInt64) -> Int64 {
+        let (value, overflow) = blocks.multipliedReportingOverflow(by: UInt64(f_bsize))
+        return overflow ? .max : Int64(clamping: value)
+    }
+    var totalBytes: Int64 { bytes(f_blocks) }
+    var freeBytes: Int64 { min(totalBytes, bytes(f_bavail)) }
+}
+
 // A disk with its free space. The app, its widget and its menu bar item share this file.
 struct Disk: Identifiable, Hashable, Sendable {
     let path: String
@@ -18,8 +28,7 @@ struct Disk: Identifiable, Hashable, Sendable {
             guard let values = try? url.resourceValues(forKeys: keys), values.volumeIsBrowsable == true, url.path == "/" || values.volumeIsReadOnly != true else { return nil }
             var info = statfs()
             guard statfs(url.path, &info) == 0, info.f_blocks > 0 else { return nil }
-            let block = Int64(info.f_bsize)
-            return Disk(path: url.path, name: values.volumeName ?? url.lastPathComponent, total: Int64(info.f_blocks) * block, free: Int64(info.f_bavail) * block)
+            return Disk(path: url.path, name: values.volumeName ?? url.lastPathComponent, total: info.totalBytes, free: info.freeBytes)
         }.sorted { ($0.path == "/" ? 0 : 1, $0.name) < ($1.path == "/" ? 0 : 1, $1.name) }
     }
 }

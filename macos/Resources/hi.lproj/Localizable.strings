@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "“अन्य सफ़ाई” मेनू में कमांड जोड़ें।";
 "Sizes" = "आकार";
 "Measure by" = "मापने का आधार";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "डिस्क पर आकार वह स्थान है जो फ़ाइलें असल में लेती हैं, और लगभग उतना ही उन्हें डिलीट करने पर वापस मिलता है। फ़ाइल आकार बताता है कि उनमें कितना डेटा है।";
 "Show free space" = "ख़ाली स्थान दिखाएँ";
 "Show unknown space" = "अज्ञात स्थान दिखाएँ";
 "Snapshots, other volumes in the same container and items that can’t be read." = "स्नैपशॉट, उसी कंटेनर के अन्य वॉल्यूम और ऐसे आइटम जो पढ़े नहीं जा सकते।";

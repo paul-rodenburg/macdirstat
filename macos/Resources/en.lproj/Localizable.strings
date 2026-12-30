@@ -214,6 +214,7 @@
 "Add commands to the More Cleanups menu." = "Add commands to the More Cleanups menu.";
 "Sizes" = "Sizes";
 "Measure by" = "Measure by";
+"Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain." = "Size on disk is the space files really take up, and about what you get back by deleting them. File size is how much data they contain.";
 "Show free space" = "Show free space";
 "Show unknown space" = "Show unknown space";
 "Snapshots, other volumes in the same container and items that can’t be read." = "Snapshots, other volumes in the same container and items that can’t be read.";

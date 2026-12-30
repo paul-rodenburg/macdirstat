@@ -1,13 +1,41 @@
 #!/bin/bash
-# Checks the scanner, layouts, analysis, reports and cleanups with temporary files.
+# Checks the scanner, layouts, analysis, reports and cleanups with temporary files, tries to break them, and uses the windows at random.
 # Pass a folder and an output folder to also draw every graph of that folder.
+# Use SANITIZE=thread or SANITIZE=address to also look for threads that disturb each other or for wrong use of memory.
+# Use ONLY=text to run just the stress checks with that text in their name.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[[ -d .build/sparkle/Sparkle.framework ]] || { echo "Run ./build.sh --native once, which gets the Sparkle framework." >&2; exit 1; }
 mkdir -p .build
 tmp="$(cd "$(mktemp -d "$PWD/.build/EngineChecks.XXXXXX")" && pwd)"
 trap 'chmod -R u+rwx "$tmp"; rm -rf "$tmp"' EXIT
 /bin/bash mtp.sh
-xcrun swiftc -import-objc-header .build/mtp/libmtp.h -L .build/mtp -lmtp -lusb-1.0 -liconv -framework IOKit -framework Security \
-    -swift-version 5 -enable-bare-slash-regex -O -whole-module-optimization -module-cache-path .build/ModuleCache \
-    Sources/{Model,MTP,SplitSizing,Scanner,TreemapLayout,Graph,Analysis,Reports,Cleanup,Localization,Deletion,History,Recents,Leftovers,Reclaim,Cloud,Disks,DiskAccess,WelcomeView,VersionInstaller,FreshInstall}.swift Tests/EngineChecks.swift -o "$tmp/EngineChecks"
-"$tmp/EngineChecks" "$tmp" "$@"
+flags=(-import-objc-header .build/mtp/libmtp.h -L .build/mtp -lmtp -lusb-1.0 -liconv -framework IOKit -framework Security
+    -swift-version 5 -enable-bare-slash-regex -O -module-cache-path .build/ModuleCache)
+if [[ -n "${SANITIZE:-}" ]]; then flags+=(-g "-sanitize=$SANITIZE"); export STACK=8; else flags+=(-whole-module-optimization); fi
+
+# The window checks have a start of their own instead of that of the app.
+mkdir -p "$tmp/app" "$tmp/engine" "$tmp/stress" "$tmp/window1" "$tmp/window2"
+sed 's/^@main$/@MainActor/' Sources/Application.swift > "$tmp/app/Application.swift"
+sources=()
+for file in Sources/*.swift; do [[ "$file" == Sources/Application.swift ]] || sources+=("$file"); done
+
+xcrun swiftc "${flags[@]}" \
+    Sources/{Model,MTP,SplitSizing,Scanner,TreemapLayout,Graph,Analysis,Reports,Cleanup,Localization,Deletion,History,Recents,Leftovers,Reclaim,Cloud,Disks,DiskAccess,WelcomeView,VersionInstaller,FreshInstall}.swift \
+    Tests/EngineChecks.swift Tests/StressChecks.swift -o "$tmp/EngineChecks" &
+engine=$!
+xcrun swiftc "${flags[@]}" -F .build/sparkle -framework Sparkle -Xlinker -rpath -Xlinker "$PWD/.build/sparkle" -module-name AppChecks -parse-as-library \
+    "${sources[@]}" "$tmp/app/Application.swift" Tests/AppChecks.swift -o "$tmp/AppChecks"
+wait "$engine"
+
+checks=()
+"$tmp/EngineChecks" "$tmp/engine" "$@" & checks+=($!)
+"$tmp/EngineChecks" --stress "$tmp/stress" & checks+=($!)
+# Each number gives another series of random clicks.
+for seed in 1 2; do
+    { "$tmp/AppChecks" "$tmp/window$seed" "$seed" 15 >"$tmp/window$seed.txt" 2>&1 && echo "Window checks $seed passed"; } || { echo "Window checks $seed failed"; tail -n 15 "$tmp/window$seed.txt"; false; } &
+    checks+=($!)
+done
+failed=0
+for check in "${checks[@]}"; do wait "$check" || failed=1; done
+exit "$failed"
