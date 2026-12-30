@@ -1,8 +1,8 @@
 #!/bin/bash
-# Checks the scanner, layouts, analysis, reports and cleanups with temporary files, tries to break them, and uses the windows at random.
+# Checks the scanner, layouts, analysis, reports and cleanups with temporary files, tries to break them, and uses the windows at random and in many fixed ways.
 # Pass a folder and an output folder to also draw every graph of that folder.
 # Use SANITIZE=thread or SANITIZE=address to also look for threads that disturb each other or for wrong use of memory.
-# Use ONLY=text to run just the stress checks with that text in their name.
+# Use ONLY=text to run just the stress and sidebar checks with that text in their name.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ -d .build/sparkle/Sparkle.framework ]] || { echo "Run ./build.sh --native once, which gets the Sparkle framework." >&2; exit 1; }
@@ -25,7 +25,7 @@ xcrun swiftc "${flags[@]}" \
     Tests/EngineChecks.swift Tests/StressChecks.swift -o "$tmp/EngineChecks" &
 engine=$!
 xcrun swiftc "${flags[@]}" -F .build/sparkle -framework Sparkle -Xlinker -rpath -Xlinker "$PWD/.build/sparkle" -module-name AppChecks -parse-as-library \
-    "${sources[@]}" "$tmp/app/Application.swift" Tests/AppChecks.swift -o "$tmp/AppChecks"
+    "${sources[@]}" "$tmp/app/Application.swift" Tests/AppChecks.swift Tests/SidebarChecks.swift -o "$tmp/AppChecks"
 wait "$engine"
 
 checks=()
@@ -34,6 +34,14 @@ checks=()
 # Each number gives another series of random clicks.
 for seed in 1 2; do
     { "$tmp/AppChecks" "$tmp/window$seed" "$seed" 15 >"$tmp/window$seed.txt" 2>&1 && echo "Window checks $seed passed"; } || { echo "Window checks $seed failed"; tail -n 15 "$tmp/window$seed.txt"; false; } &
+    checks+=($!)
+done
+# The sidebar has to draw the selected row in bold in every situation. The parts mostly wait, so they run side by side.
+parts=6
+for ((part = 0; part < parts; part++)); do
+    mkdir "$tmp/sidebar$part"
+    { "$tmp/AppChecks" "$tmp/sidebar$part" "$part" 0 --sidebar "$parts" >"$tmp/sidebar$part.txt" 2>&1 && echo "Sidebar checks $((part + 1)) of $parts passed"; } ||
+        { echo "Sidebar checks $((part + 1)) of $parts failed"; grep -E "^(FAILED|ok)|terminating" "$tmp/sidebar$part.txt" | head -n 20; false; } &
     checks+=($!)
 done
 failed=0

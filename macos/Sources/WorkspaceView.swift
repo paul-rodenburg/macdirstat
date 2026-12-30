@@ -246,21 +246,26 @@ struct Sidebar: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(Updates.self) private var updates
     private let recents = Recents.shared
+    // Rows can't be chosen during a scan. The list keeps the old row selected when that row is blocked in the same update that selects another one,
+    // so this follows the start of a scan one update later.
+    @State private var blocked = false
+    // Closing a scan has to wait for the work on it.
+    private var canStart: Bool { session.phase == .start || session.phase == .ready && session.activity == nil }
     private var selected: String { session.tool?.rawValue ?? (session.phase != .start ? session.pane.rawValue : "start") }
 
     var body: some View {
-        List(selection: Binding<String?>(get: { session.highlighted }, set: { value in
-            guard let value else { return }
+        // The selection always comes from the view that is open, so it can't differ from it.
+        List(selection: Binding<String?>(get: { selected }, set: { value in
+            guard let value, value != selected else { return }
             // Only the files are available while a scan runs.
             let tool = Session.Tool(rawValue: value)
             guard session.phase != .scanning || tool != nil || value == Pane.files.rawValue else { return }
             session.tool = tool
-            guard session.phase != .start else { return session.highlighted = selected }
-            if value == "start" { if session.activity == nil { session.close() } } else if let pane = Pane(rawValue: value) { session.pane = pane }
-            session.highlighted = selected
+            guard session.phase != .start else { return }
+            if value == "start" { if canStart { session.close() } } else if let pane = Pane(rawValue: value) { session.pane = pane }
         })) {
-            Label("New Scan", systemImage: "plus.circle").tag("start")
-                .opacity(session.phase == .scanning ? 0.4 : 1).selectionDisabled(session.phase == .scanning)
+            item("New Scan", "plus.circle", "start")
+                .opacity(canStart ? 1 : 0.4).selectionDisabled(blocked || session.phase == .ready && !canStart)
             if session.phase != .start {
                 Section("Results") {
                     ForEach([Pane.files, .largest, .search]) { row($0) }
@@ -270,9 +275,9 @@ struct Sidebar: View {
                 }
             }
             Section("Clean Up") {
-                Label("App Leftovers", systemImage: "puzzlepiece.extension").tag("leftovers")
+                item("App Leftovers", "puzzlepiece.extension", "leftovers")
                 if !DeletionQueue.shared.review.isEmpty {
-                    Label("Deletion Queue", systemImage: "trash").badge(DeletionQueue.shared.review.count).tag("queue")
+                    item("Deletion Queue", "trash", "queue", badge: DeletionQueue.shared.review.count)
                 }
             }
             if session.phase == .start, !recents.scans.isEmpty {
@@ -284,12 +289,7 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .onChange(of: selected) {
-            Task {
-                try? await Task.sleep(for: .milliseconds(100))
-                session.highlighted = selected
-            }
-        }
+        .task(id: session.phase) { blocked = session.phase == .scanning }
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
                 if updates.found {
@@ -301,10 +301,16 @@ struct Sidebar: View {
         }
     }
 
+    // The list doesn't always make the selected row bold when it changes together with the other rows, so each row does that itself.
+    private func item(_ title: String, _ icon: String, _ tag: String, badge: Int = 0) -> some View {
+        Label { Text(LocalizedStringKey(title)).fontWeight(selected == tag ? .semibold : .regular) } icon: { Image(systemName: icon) }
+            .badge(badge).tag(tag)
+    }
+
     private func row(_ pane: Pane) -> some View {
-        Label(LocalizedStringKey(pane.rawValue), systemImage: pane.icon).badge(badge(pane)).tag(pane.rawValue)
+        item(pane.rawValue, pane.icon, pane.rawValue, badge: badge(pane))
             .opacity(session.phase == .scanning && pane != .files ? 0.4 : 1)
-            .selectionDisabled(session.phase == .scanning && pane != .files)
+            .selectionDisabled(blocked && pane != .files)
     }
 
     private func badge(_ pane: Pane) -> Int {

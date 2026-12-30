@@ -70,8 +70,6 @@ final class Session {
     var tool: Tool?
     // The connection that the sheet opens with.
     var connection: CloudTarget?
-    // The highlighted row of the sidebar. Clicks set it at once. Other changes of view do so a moment later, because a row that is selected while the window changes can stay bold.
-    var highlighted = "start"
     var selection: [Node] = []
     var zoom: Node?
     var hover: Node?

@@ -37,6 +37,9 @@ final class GraphCanvas: NSView, NSMenuDelegate {
     private var revision = -1
     private var picture = GraphPicture()
     private var drawn = CGSize.zero
+    private var duration = 0.0
+    private var settle: Timer?
+    private(set) var drawings = 0
     private var selection = [Node]()
     private var type: Int32?
     private var magnification: CGFloat = 0
@@ -47,13 +50,15 @@ final class GraphCanvas: NSView, NSMenuDelegate {
         var hovered: CGPath? { didSet { needsDisplay = true } }
         var dimmed: CGPath? { didSet { needsDisplay = true } }
         var scale: CGFloat = 2
+        // The size of the drawing in pixels. The view can have another size for a moment.
+        var pixels = CGSize.zero
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func draw(_ dirty: NSRect) {
-            guard let context = NSGraphicsContext.current?.cgContext else { return }
-            context.scaleBy(x: 1 / scale, y: 1 / scale)
+            guard pixels.width > 0, pixels.height > 0, let context = NSGraphicsContext.current?.cgContext else { return }
+            context.scaleBy(x: bounds.width / pixels.width, y: bounds.height / pixels.height)
             if let dimmed {
-                context.addRect(CGRect(x: 0, y: 0, width: bounds.width * scale, height: bounds.height * scale))
+                context.addRect(CGRect(origin: .zero, size: pixels))
                 context.addPath(dimmed)
                 context.setFillColor(CGColor(gray: 0, alpha: 0.6))
                 context.fillPath(using: .evenOdd)
@@ -79,8 +84,11 @@ final class GraphCanvas: NSView, NSMenuDelegate {
     init(_ session: Session) {
         self.session = session
         super.init(frame: .zero)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        for view in [self, marks] {
+            view.wantsLayer = true
+            view.layerContentsRedrawPolicy = .onSetNeedsDisplay
+            view.layerContentsPlacement = .scaleAxesIndependently
+        }
         marks.frame = bounds
         marks.autoresizingMask = [.width, .height]
         addSubview(marks)
@@ -99,6 +107,7 @@ final class GraphCanvas: NSView, NSMenuDelegate {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     func clear() {
+        settle?.invalidate()
         picture = GraphPicture()
         (tree, root, selection) = (nil, nil, [])
     }
@@ -114,15 +123,23 @@ final class GraphCanvas: NSView, NSMenuDelegate {
     }
 
     func mark(_ selection: [Node], _ type: Int32?) {
+        // Finding the outlines takes long in a large graph, and this is also called when only the size changes.
+        guard self.type != type || !self.selection.elementsEqual(selection, by: ===) else { return }
         self.selection = selection
         self.type = type
         updateMarks()
     }
 
     private func render() {
+        settle?.invalidate()
+        settle = nil
         drawn = bounds.size
+        drawings += 1
+        let start = CACurrentMediaTime()
+        defer { duration = CACurrentMediaTime() - start }
         let scale = window?.backingScaleFactor ?? 2
         marks.scale = scale
+        marks.pixels = CGSize(width: Int(bounds.width * scale), height: Int(bounds.height * scale))
         if let tree, let root, bounds.width >= 1, bounds.height >= 1 {
             picture = GraphRenderer(tree: tree, root: root, options: options, width: Int(bounds.width * scale), height: Int(bounds.height * scale), scale: scale).draw()
         } else { picture = GraphPicture() }
@@ -152,7 +169,17 @@ final class GraphCanvas: NSView, NSMenuDelegate {
 
     override func layout() {
         super.layout()
-        if drawn != bounds.size { render() }
+        guard drawn != bounds.size else { settle?.invalidate(); return }
+        // Drawing a large graph for each frame of an animation or a drag is slow.
+        // The finished picture is stretched until the size stays the same for a moment.
+        guard picture.image != nil, duration > 0.004 else { return render() }
+        settle?.invalidate()
+        let timer = Timer(timeInterval: 0.12, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { if let self, self.drawn != self.bounds.size { self.render() } }
+        }
+        settle = timer
+        // Also during a drag.
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     override func viewDidChangeBackingProperties() {
@@ -170,9 +197,13 @@ final class GraphCanvas: NSView, NSMenuDelegate {
 
     // MARK: Pointer
 
+    func node(at point: CGPoint) -> Node? {
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        return picture.node(atX: point.x * marks.pixels.width / bounds.width, y: point.y * marks.pixels.height / bounds.height)
+    }
+
     private func node(_ event: NSEvent) -> Node? {
-        let point = convert(event.locationInWindow, from: nil)
-        return picture.node(atX: point.x * marks.scale, y: point.y * marks.scale)
+        node(at: convert(event.locationInWindow, from: nil))
     }
 
     override func updateTrackingAreas() {

@@ -1,5 +1,13 @@
 # MacDirStat versions
 
+## 1.1.3
+
+### Fixed
+
+- The selected item in the sidebar and in Settings is always bold, also when a scan starts or another part of the app opens a page
+- Pausing a scan right after it starts no longer highlights two items in the sidebar
+- Showing or hiding the sidebar and resizing panes stay smooth while a large graph is visible
+
 ## 1.1.2
 
 ### Improved

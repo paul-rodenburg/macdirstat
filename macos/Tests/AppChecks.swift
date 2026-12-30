@@ -44,6 +44,12 @@ import SwiftUI
         History.folder = URL(fileURLWithPath: work + "/History")
         NSApplication.shared.setActivationPolicy(.prohibited)
 
+        if CommandLine.arguments.count > 5, CommandLine.arguments[4] == "--sidebar" {
+            UserDefaults.standard.register(defaults: ["hasSeenWelcome": true, "duplicateMinimum": 0])
+            SidebarChecks.run(base, part: Int(seed), of: Int(CommandLine.arguments[5])!)
+            exit(failures == 0 ? 0 : 1)
+        }
+
         var random = Random(seed)
         func number(_ range: Range<Int>) -> Int { Int.random(in: range, using: &random) }
         func path() -> String { base + "/\(number(0..<8))/\(number(0..<12))/f\(number(0..<20)).\(["txt", "jpg", "mov"][number(0..<3)])" }
@@ -112,6 +118,24 @@ import SwiftUI
         check(Set(first.selection.map(\.path)) == chosen && first.selection.allSatisfy { $0.isInside(first.tree!.root) }, "the selection moves to the new scan")
         check(first.zoom?.isInside(first.tree!.root) ?? true, "the zoomed folder moves to the new scan")
         check((first.results ?? []).allSatisfy { $0.isInside(first.tree!.root) }, "results of the old scan are gone")
+
+        // A graph that takes long to draw is not drawn again for each step of a new size.
+        let canvas = GraphCanvas(first), large = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1600, height: 1000), styleMask: [.titled], backing: .buffered, defer: false)
+        large.isReleasedWhenClosed = false
+        large.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 1600, height: 1000))
+        canvas.frame = NSRect(x: 0, y: 0, width: 1200, height: 900)
+        large.contentView!.addSubview(canvas)
+        canvas.show(first.tree!.root, GraphOptions(look: GraphPreset.calm.look, labels: true), 0)
+        let before = canvas.drawings, center = canvas.node(at: CGPoint(x: 300, y: 450))
+        let started = Date()
+        for step in 1...20 { canvas.setFrameSize(NSSize(width: 1200 + step * 10, height: 900)); canvas.layoutSubtreeIfNeeded(); pump(0.002) }
+        if Date().timeIntervalSince(started) < 0.12 * 4 { check(canvas.drawings - before < 6, "\(canvas.drawings - before) drawings for 20 sizes") }
+        check(center != nil && canvas.node(at: CGPoint(x: 350, y: 450)) === center || canvas.drawings > before, "clicks fit the stretched picture")
+        let moving = canvas.drawings
+        pump(0.4)
+        check(canvas.drawings == moving + 1 || canvas.drawings == moving && moving > before, "a sharp drawing at the end")
+        canvas.clear()
+        large.contentView = nil
 
         let end = Date(timeIntervalSinceNow: length)
         var steps = 0, action = 0, asked = 0

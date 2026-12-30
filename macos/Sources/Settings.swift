@@ -274,7 +274,8 @@ struct SettingsView: View {
         }
     }
 
-    private func row(_ tab: SettingsTab) -> some View { Label { Text(LocalizedStringKey(tab.rawValue)) } icon: { SettingsIcon(tab: tab) } }
+    // The list doesn't always make the selected row bold when another part of the app opens a page.
+    private func row(_ tab: SettingsTab) -> some View { Label { Text(LocalizedStringKey(tab.rawValue)).fontWeight(navigation.tab == tab ? .semibold : .regular) } icon: { SettingsIcon(tab: tab) } }
 
     @ViewBuilder private var page: some View {
         switch navigation.tab {
