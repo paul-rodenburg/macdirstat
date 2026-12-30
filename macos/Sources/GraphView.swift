@@ -1,15 +1,18 @@
 import AppKit
 import SwiftUI
 
+// The files that stand out in the graph.
+enum Highlight: Hashable { case type(Int32), category(Category) }
+
 struct GraphView: NSViewRepresentable {
     let session: Session
     let options: GraphOptions
-    let highlight: Int32?
+    let highlight: Highlight?
     let root: Node?
     let revision: Int
     let selection: [Node]
 
-    init(session: Session, options: GraphOptions, highlight: Int32?) {
+    init(session: Session, options: GraphOptions, highlight: Highlight?) {
         self.session = session
         self.options = options
         self.highlight = highlight
@@ -41,7 +44,7 @@ final class GraphCanvas: NSView, NSMenuDelegate {
     private var settle: Timer?
     private(set) var drawings = 0
     private var selection = [Node]()
-    private var type: Int32?
+    private var type: Highlight?
     private var magnification: CGFloat = 0
 
     // Outlines live in their own view, so moving the pointer doesn't draw the graph again.
@@ -122,7 +125,7 @@ final class GraphCanvas: NSView, NSMenuDelegate {
         render()
     }
 
-    func mark(_ selection: [Node], _ type: Int32?) {
+    func mark(_ selection: [Node], _ type: Highlight?) {
         // Finding the outlines takes long in a large graph, and this is also called when only the size changes.
         guard self.type != type || !self.selection.elementsEqual(selection, by: ===) else { return }
         self.selection = selection
@@ -161,8 +164,15 @@ final class GraphCanvas: NSView, NSMenuDelegate {
         marks.selected = paths.isEmpty ? nil : paths
         if let type {
             let visible = CGMutablePath()
-            for tile in picture.tiles where !tile.folder && tile.node.kind == .file && tile.node.type == type { visible.addRect(tile.rect.cgRect) }
-            for slice in picture.slices where slice.leaf && slice.node.kind == .file && slice.node.type == type { visible.addPath(picture.path(slice)) }
+            func matches(_ node: Node) -> Bool {
+                switch type {
+                case _ where node.kind != .file: false
+                case .type(let id): node.type == id
+                case .category(let id): tree?.category(node) == id
+                }
+            }
+            for tile in picture.tiles where !tile.folder && matches(tile.node) { visible.addRect(tile.rect.cgRect) }
+            for slice in picture.slices where slice.leaf && matches(slice.node) { visible.addPath(picture.path(slice)) }
             marks.dimmed = visible
         } else { marks.dimmed = nil }
     }

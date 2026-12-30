@@ -36,34 +36,39 @@ struct WorkspaceView: View {
     @AppStorage("splitBelow") private var splitBelow = 0.48
     @AppStorage("splitBeside") private var splitBeside = 0.5
     @State private var dropping = false
-    @State private var highlight: Int32?
+    @State private var highlight: Highlight?
     @State private var dismissedNotice = false
+    @State private var opened = Set<CleanupKind>()
 
     var body: some View {
         NavigationSplitView {
             Sidebar(session: session).navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
         } detail: {
-            Group {
-                switch session.tool {
-                case .queue: DeletionQueueView()
-                case .leftovers: LeftoversView()
-                case nil: detail
+            // Building a page takes a moment, so the ones that were opened stay behind the current one.
+            Color.clear.overlay {
+                ZStack {
+                    if session.phase != .start, session.tool == nil { SearchField(session: session) }
+                    KeptPage(shown: session.tool == nil) { detail }
+                    ForEach(CleanupKind.allCases.filter { opened.contains($0) || session.tool == $0.tool }) { kind in
+                        KeptPage(shown: session.tool == kind.tool) { CleanupView(kind: kind) }
+                    }
+                    if session.tool == .queue { DeletionQueueView() }
+                    if session.tool == .history { DeletionHistoryView() }
                 }
             }
+            .onChange(of: session.tool) { if let kind = session.tool.flatMap({ CleanupKind(rawValue: $0.rawValue) }) { opened.insert(kind); CleanupSearch.shared(kind).open() } }
                 .safeAreaInset(edge: .bottom, spacing: 0) { DeletionBar() }
                 .frame(minWidth: 420, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
-                .navigationTitle(session.tool == .queue ? String(localized: "Deletion Queue") : session.tool == .leftovers ? String(localized: "App Leftovers") : session.title)
-                .navigationSubtitle(session.tool == nil ? subtitle : "")
+                .navigationTitle(title)
+                .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
                 .inspector(isPresented: Binding(get: { inspector && session.phase != .start && session.tool == nil }, set: { if session.phase != .start, session.tool == nil { inspector = $0 } })) {
                     InspectorView(session: session, highlight: $highlight).inspectorColumnWidth(min: 230, ideal: 270, max: 420)
                 }
+                // The side panel only slides when its own button is used, not with every page.
+                .transaction(value: session.tool) { $0.disablesAnimations = true; $0.animation = nil }
         }
-        .modifier(SearchField(session: session))
-        .dropDestination(for: URL.self) { urls, _ in
-            Router.shared.open(urls, in: session)
-            return true
-        } isTargeted: { dropping = $0 }
+        .overlay { DropArea(targeted: { dropping = $0 }, drop: { Router.shared.open($0, in: session) }).ignoresSafeArea().accessibilityHidden(true) }
         .overlay {
             if dropping {
                 RoundedRectangle(cornerRadius: 20).strokeBorder(.tint, lineWidth: 3).padding(5).allowsHitTesting(false)
@@ -74,6 +79,7 @@ struct WorkspaceView: View {
             Group {
                 switch sheet {
                 case .welcome: WelcomeView(firstLaunch: true)
+                case .news(let version): NewsView(since: version)
                 case .device: DevicePicker(session: session)
                 case .cloud: CloudSheet(session: session)
                 case .search: SearchSheet(session: session)
@@ -95,19 +101,28 @@ struct WorkspaceView: View {
             Router.shared.add(session)
             if let request, !request.paths.isEmpty { session.scan(request.paths) } else { Router.shared.openPending(in: session) }
         }
-        .onDisappear { Router.shared.remove(session); session.discard() }
+        .onDisappear { Router.shared.remove(session); session.stop(); session.close() }
         .onChange(of: scenePhase, initial: true) {
             guard scenePhase == .active, !Background.quiet, !updates.recovery,
                   request?.paths.isEmpty != false, session.isBlank, session.activity == nil,
-                  session.sheet == nil, session.error == nil, WelcomeView.claimFirstLaunch() else { return }
-            session.sheet = .welcome
+                  session.sheet == nil, session.error == nil, let introduction = Introduction.claim(VersionNote.current) else { return }
+            session.sheet = introduction == .welcome ? .welcome : .news(since: introduction.since)
+        }
+    }
+
+    private var title: String {
+        switch session.tool {
+        case .history: String(localized: "History")
+        case .queue: String(localized: "Deletion Queue")
+        default: session.tool.flatMap { CleanupKind(rawValue: $0.rawValue) }.map { Localization.text($0.title) } ?? session.title
         }
     }
 
     private var subtitle: String {
-        guard let tree = session.tree else { return "" }
+        if session.tool == .history { return String(localized: "This Session") + " · " + Format.count(DeletionQueue.shared.history.count, "item") }
+        guard session.tool == nil, let tree = session.tree else { return "" }
         let _ = session.revision
-        return "\(Format.size(tree.used(tree.useLogical))) · \(Format.count(tree.roots.reduce(0) { $0 + $1.items }, "item"))" + (tree.imported ? " · " + String(localized: "Report") : "")
+        return "\(Format.size(tree.used(tree.useLogical))) · \(Format.count(tree.roots.reduce(0) { $0 + $1.items }, "item"))" + (tree.imported ? " · " + String(localized: "Report") : session.reopened ? " · " + String(localized: "Scanned at \(tree.scanned.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: Localization.shared.state.locale)))") : "")
     }
 
     @ViewBuilder private var detail: some View {
@@ -132,7 +147,7 @@ struct WorkspaceView: View {
         switch session.pane {
         case .files, .largest: true
         case .search: session.results != nil
-        case .duplicates: session.duplicates != nil
+        case .duplicates: (session.comparesFolders ? session.duplicateFolders : session.duplicates) != nil
         case .permissions: session.findings != nil
         case .unused: session.unused != nil
         case .changes, .compare: false
@@ -180,23 +195,28 @@ struct WorkspaceView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        if session.phase != .start {
-            ToolbarItemGroup {
+        // Only what does something in the open view.
+        if session.phase != .start, session.tool == nil, hasList {
+            if position != .hidden { ToolbarItemGroup {
                 Button("Zoom Out", systemImage: "minus.magnifyingglass") { session.zoomOut() }.disabled(session.zoom == nil).help("Zoom out in the graph")
                 Button("Zoom In", systemImage: "plus.magnifyingglass") { session.zoomIn() }.disabled(session.selection.isEmpty).help("Zoom in on the selection")
-            }
+            } }
             ToolbarSpacer(.fixed)
             ToolbarItem {
                 Menu("Graph", systemImage: style.icon) { GraphMenu() }.help("Choose how the graph looks")
             }
             ToolbarSpacer(.fixed)
+        }
+        if session.phase != .start, session.tool == nil {
             ToolbarItemGroup {
                 Button("Refresh", systemImage: "arrow.clockwise") {
                     if session.selection.isEmpty { session.rescan() } else { session.refresh(session.real) }
                 }.disabled(session.selection.isEmpty ? !session.canRescan : !session.canChange).help(session.selection.isEmpty ? String(localized: "Scan again") : String(localized: "Scan the selected folders again"))
+                if hasList {
                 Button("Show in Finder", systemImage: "finder") { session.reveal() }.disabled(session.real.isEmpty || !session.canOpen).help("Show in Finder")
                 Button("Move to Trash", systemImage: "trash") { session.trash() }.disabled(session.removable.isEmpty).help("Move the selection to the Trash")
                 Button("Add to Deletion Queue", systemImage: "text.badge.plus") { session.addToQueue() }.disabled(session.removable.isEmpty).help("Add to the deletion queue, to delete later")
+                }
             }
             ToolbarSpacer(.fixed)
             ToolbarItem {
@@ -206,18 +226,35 @@ struct WorkspaceView: View {
     }
 }
 
+// A page that stays as it is while another one covers it. It keeps its size then, so resizing the window costs nothing extra.
+private struct KeptPage<Content: View>: View {
+    let shown: Bool
+    @ViewBuilder let content: Content
+    @State private var size: CGSize?
+
+    var body: some View {
+        content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { if shown { size = $0 } }
+            .frame(width: shown ? nil : size?.width, height: shown ? nil : size?.height)
+            // A hidden page takes no place, or it would stretch the visible one.
+            .frame(width: shown ? nil : 0, height: shown ? nil : 0)
+            .opacity(shown ? 1 : 0).allowsHitTesting(shown).disabled(!shown).accessibilityHidden(!shown)
+    }
+}
+
+// Puts the search field in the toolbar. It is a view of its own, so the field can leave without building the window again.
 // A search during a scan starts when the scan is done.
-private struct SearchField: ViewModifier {
+private struct SearchField: View {
     @Bindable var session: Session
-    func body(content: Content) -> some View {
-        if session.phase != .start {
-            content.searchable(text: $session.searchText, placement: .toolbar, prompt: "Search this scan")
-                .onSubmit(of: .search) {
-                    var query = session.query
-                    query.text = session.searchText
-                    if !query.text.isEmpty { session.search(query) }
-                }
-        } else { content }
+
+    var body: some View {
+        Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+            .searchable(text: $session.searchText, placement: .toolbar, prompt: "Search this scan")
+            .onSubmit(of: .search) {
+                var query = session.query
+                query.text = session.searchText
+                if !query.text.isEmpty { session.search(query) }
+            }
     }
 }
 
@@ -246,12 +283,14 @@ struct Sidebar: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(Updates.self) private var updates
     private let recents = Recents.shared
+    private let saved = SavedSearches.shared
+    static func tag(_ id: UUID) -> String { "saved:" + id.uuidString }
     // Rows can't be chosen during a scan. The list keeps the old row selected when that row is blocked in the same update that selects another one,
     // so this follows the start of a scan one update later.
     @State private var blocked = false
     // Closing a scan has to wait for the work on it.
     private var canStart: Bool { session.phase == .start || session.phase == .ready && session.activity == nil }
-    private var selected: String { session.tool?.rawValue ?? (session.phase != .start ? session.pane.rawValue : "start") }
+    private var selected: String { session.tool?.rawValue ?? (session.phase == .start ? "start" : session.savedSearch.map(Self.tag) ?? session.pane.rawValue) }
 
     var body: some View {
         // The selection always comes from the view that is open, so it can't differ from it.
@@ -260,22 +299,41 @@ struct Sidebar: View {
             // Only the files are available while a scan runs.
             let tool = Session.Tool(rawValue: value)
             guard session.phase != .scanning || tool != nil || value == Pane.files.rawValue else { return }
+            if let search = saved.items.first(where: { Self.tag($0.id) == value }) { return session.run(search) }
             session.tool = tool
             guard session.phase != .start else { return }
             if value == "start" { if canStart { session.close() } } else if let pane = Pane(rawValue: value) { session.pane = pane }
         })) {
             item("New Scan", "plus.circle", "start")
                 .opacity(canStart ? 1 : 0.4).selectionDisabled(blocked || session.phase == .ready && !canStart)
-            if session.phase != .start {
+            if session.phase != .start || !DeletionQueue.shared.history.isEmpty {
                 Section("Results") {
-                    ForEach([Pane.files, .largest, .search]) { row($0) }
+                    if session.phase != .start { ForEach([Pane.files, .largest, .search]) { row($0) } }
+                    item("History", "clock", "history", badge: DeletionQueue.shared.history.count)
+                }
+            }
+            if session.phase != .start {
+                if !saved.items.isEmpty {
+                    Section("Saved Searches") {
+                        ForEach(saved.items) { search in
+                            item(search.name, "text.magnifyingglass", Self.tag(search.id))
+                                .opacity(session.phase == .scanning ? 0.4 : 1).selectionDisabled(blocked)
+                                .contextMenu {
+                                    Button("Rename…") { if let name = SavedSearches.askName(search.name) { saved.rename(search.id, name) } }
+                                    Button("Remove") {
+                                        if session.savedSearch == search.id { session.pane = .search }
+                                        saved.remove(search.id)
+                                    }
+                                }
+                        }
+                    }
                 }
                 Section("Tools") {
                     ForEach([Pane.duplicates, .unused, .compare, .permissions, .changes]) { row($0) }
                 }
             }
             Section("Clean Up") {
-                item("App Leftovers", "puzzlepiece.extension", "leftovers")
+                ForEach(CleanupKind.allCases) { item($0.title, $0.icon, $0.rawValue) }
                 if !DeletionQueue.shared.review.isEmpty {
                     item("Deletion Queue", "trash", "queue", badge: DeletionQueue.shared.review.count)
                 }
@@ -283,7 +341,7 @@ struct Sidebar: View {
             if session.phase == .start, !recents.scans.isEmpty {
                 Section("Recent Scans") {
                     ForEach(recents.scans, id: \.self) { paths in
-                        RecentScanRow(paths: paths, scan: { session.scan(paths) }, remove: { recents.remove(paths) })
+                        RecentScanRow(paths: paths, scan: { session.reopen(paths) }, remove: { recents.remove(paths) })
                     }
                 }
             }
@@ -315,7 +373,7 @@ struct Sidebar: View {
 
     private func badge(_ pane: Pane) -> Int {
         switch pane {
-        case .duplicates: session.duplicates?.count ?? 0
+        case .duplicates: (session.comparesFolders ? session.duplicateFolders : session.duplicates)?.count ?? 0
         case .search: session.results?.count ?? 0
         case .permissions: session.findings?.count ?? 0
         case .unused: session.unused?.count ?? 0

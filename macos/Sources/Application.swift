@@ -24,12 +24,16 @@ final class Router {
 
     func deleted(_ paths: [String], changed: Set<String>) {
         for session in sessions { session.deleted(paths, changed: changed) }
+        KeptScans.shared.deleted(paths, changed: changed)
     }
 
     func remove(_ session: Session) { sessions.removeAll { $0 === session } }
 
+    private var front: Session? { sessions.first { $0.window?.isMainWindow == true } ?? sessions.last }
     // Brings a scan window to the front.
-    func show() { (sessions.first { $0.window?.isMainWindow == true } ?? sessions.last)?.window?.makeKeyAndOrderFront(nil) }
+    func show() { front?.window?.makeKeyAndOrderFront(nil) }
+    var undoManager: UndoManager? { front?.window?.undoManager }
+    func report(_ problem: String) { front?.error = problem }
 
     // Parts of the disks that scanned files outside these paths share with other files.
     func sharedBlocks(outside paths: [String]) -> [BlockMap] {
@@ -59,14 +63,14 @@ final class Router {
             return
         }
         let folders = files.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }.map(\.path)
-        if !folders.isEmpty { scan(folders, newWindow: !session.isBlank, in: session) }
+        if !folders.isEmpty { scan(folders, newWindow: target == nil ? !session.isBlank : !session.canReplace, in: session) }
         else if let report = files.first, ["csv", "json"].contains(report.pathExtension.lowercased()) {
             if session.isBlank { session.openReport(report) } else { session.error = String(localized: "Choose New Scan first, then open the report.") }
         } else { session.error = String(localized: "Drop a folder, a disk or a saved scan report.") }
     }
 
     func scan(_ paths: [String], newWindow: Bool, in session: Session? = nil) {
-        if !newWindow, let session = session ?? sessions.last { session.scan(paths) } else { openWindow?(ScanRequest(paths: paths)) }
+        if !newWindow, let session = session ?? sessions.last { session.reopen(paths) } else { openWindow?(ScanRequest(paths: paths)) }
     }
 }
 
@@ -115,6 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 enum Main {
     static func main() {
+        // ssh starts the app to ask for a password.
+        if let status = SFTPScanner.answerQuestion() { exit(status) }
         do {
             try FreshInstall.finishIfRequested()
         } catch {
@@ -197,7 +203,7 @@ struct AppCommands: Commands {
         }
         CommandGroup(after: .newItem) {
             Button("Scan MTP Device…") { session?.sheet = .device }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
-            Button("Scan Cloud Storage…") { session?.connection = nil; session?.sheet = .cloud }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
+            Button("Scan Server…") { session?.connection = nil; session?.sheet = .cloud }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
             Button("Scan Folder…") { chooseFolder() }.keyboardShortcut("o").disabled(session == nil || session?.phase == .scanning)
             Button("Open Report…") { session?.chooseReport() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(session == nil || session?.phase == .scanning)
         }
@@ -207,6 +213,7 @@ struct AppCommands: Commands {
             Button("Save Permissions Report…") { session?.save(.permissions) }.disabled(session?.findings?.isEmpty != false)
             Divider()
             Button("Scan Again") { session?.rescan() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(session?.canRescan != true)
+            if ScanCache.isOn { Button("Scan Everything Again") { session?.rescan(everything: true) }.keyboardShortcut("r", modifiers: [.command, .shift, .option]).disabled(session?.canRescan != true) }
             Button("Refresh Selection") { if let session { session.refresh(session.real) } }.keyboardShortcut("r").disabled(session?.canChange != true || session?.selection.isEmpty != false)
         }
         CommandGroup(after: .pasteboard) {
@@ -231,25 +238,30 @@ struct AppCommands: Commands {
             Divider()
         }
         CommandMenu("Clean Up") {
-            let ready = session?.removable.isEmpty == false
-            Button("Open") { session?.open() }.keyboardShortcut(.downArrow, modifiers: .command).disabled(session?.canOpen != true || session?.real.isEmpty != false)
-            Button("Quick Look") { session?.preview() }.keyboardShortcut("y").disabled(session?.canOpen != true || session?.real.isEmpty != false)
-            Button("Show in Finder") { session?.reveal() }.keyboardShortcut("r", modifiers: [.command, .option]).disabled(session?.canOpen != true || session?.real.isEmpty != false)
-            Button("Open in Terminal") { session?.openTerminal() }.disabled(session?.canOpen != true || session?.real.isEmpty != false)
+            // These act on what is visible, never on the selection of a scan behind another view.
+            let search = session?.tool.flatMap { CleanupKind(rawValue: $0.rawValue) }.map(CleanupSearch.shared), chosen = search?.selected ?? []
+            let ready = session?.tool == nil && session?.removable.isEmpty == false, deletes = ready || !chosen.isEmpty
+            Button("Open") { session?.open() }.keyboardShortcut(.downArrow, modifiers: .command).disabled(session?.tool != nil || session?.canOpen != true || session?.real.isEmpty != false)
+            Button("Quick Look") { session?.preview() }.keyboardShortcut("y").disabled(session?.tool != nil || session?.canOpen != true || session?.real.isEmpty != false)
+            Button("Show in Finder") { session?.reveal() }.keyboardShortcut("r", modifiers: [.command, .option]).disabled(session?.tool != nil || session?.canOpen != true || session?.real.isEmpty != false)
+            Button("Open in Terminal") { session?.openTerminal() }.disabled(session?.tool != nil || session?.canOpen != true || session?.real.isEmpty != false)
             Divider()
-            Button("Move to Trash…") { session?.trash() }.keyboardShortcut(.delete).disabled(!ready)
-            Button("Delete Immediately…") { session?.delete() }.keyboardShortcut(.delete, modifiers: [.command, .option]).disabled(!ready)
-            Button("Add to Deletion Queue") { session?.addToQueue() }.keyboardShortcut(.delete, modifiers: [.command, .control]).disabled(!ready)
+            Button("Move to Trash…") { if let search { search.ask(chosen, .trash) } else { session?.trash() } }.keyboardShortcut(.delete).disabled(!deletes)
+            Button("Delete Immediately…") { if let search { search.ask(chosen, .delete) } else { session?.delete() } }.keyboardShortcut(.delete, modifiers: [.command, .option]).disabled(!deletes)
+            Button("Add to Deletion Queue") { if let search { search.addToQueue(chosen) } else { session?.addToQueue() } }.keyboardShortcut(.delete, modifiers: [.command, .control]).disabled(!deletes)
+            Button("Put Back Last Deletion") { DeletionQueue.shared.putBack() }.disabled(DeletionQueue.shared.batches.isEmpty || DeletionQueue.shared.restoring)
             Button("Show Deletion Queue") { session?.tool = .queue }.keyboardShortcut("9").disabled(session == nil || DeletionQueue.shared.review.isEmpty)
             Divider()
             Button("Move To…") { session?.move() }.disabled(!ready)
-            Button("Empty Folder…") { session?.emptyFolder() }.disabled(session?.removable.contains { !$0.isLeaf } != true)
-            Button("Remove Empty Folders…") { session?.removeEmptyFolders() }.disabled(session?.canChange != true || session?.real.contains { !$0.isLeaf } != true)
+            Button("Empty Folder…") { session?.emptyFolder() }.disabled(session?.tool != nil || session?.removable.contains { !$0.isLeaf } != true)
+            Button("Remove Empty Folders…") { session?.removeEmptyFolders() }.disabled(session?.tool != nil || session?.canChange != true || session?.real.contains { !$0.isLeaf } != true)
             Divider()
             Button("Find Duplicates") { session?.findDuplicates() }.keyboardShortcut("d").disabled(session?.canChange != true)
             Button("Find Unused Files") { session?.findUnused() }.disabled(session?.canChange != true)
             Button("Compare With Previous Scan") { if let entry = session?.earlierScans.first { session?.compare(entry) } }.disabled(session?.idle != true || session?.earlierScans.isEmpty != false)
-            Button("Find App Leftovers") { session?.tool = .leftovers; LeftoverSearch.shared.run() }.disabled(session == nil)
+            ForEach(CleanupKind.allCases) { kind in
+                Button(LocalizedStringKey(kind.title)) { session?.tool = kind.tool }.disabled(session == nil)
+            }
             Button("Check Permissions") { session?.findPermissions() }.disabled(session?.idle != true || session?.tree?.isRemote == true)
             Button("Set Dates…") { session?.sheet = .dates }.disabled(!ready)
             Button("Remove Download Warning…") { session?.removeQuarantine() }.disabled(!ready)

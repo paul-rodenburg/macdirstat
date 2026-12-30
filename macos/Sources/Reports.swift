@@ -272,6 +272,14 @@ enum Reports {
         func finish() -> FileTree? {
             guard let root else { return nil }
             let tree = FileTree(root: root, extensions: extensions, links: links)
+            // A protected folder only has its size in the report.
+            root.visit { node in
+                guard node.kind == .folder || node.kind == .volume, node.children.isEmpty, node.logical > 0 || node.physical > 0 else { return }
+                let contents = Node("", .file)
+                (contents.parent, contents.logical, contents.physical) = (node, node.logical, node.physical)
+                node.flags.insert(.sealed)
+                tree.setContents(node, [contents])
+            }
             // The report stores the unknown part, so add the file sizes to get the total.
             withLargeStack { tree.recompute(logical: false, free: false, unknown: false) }
             for (id, space) in spaces {

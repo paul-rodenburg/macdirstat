@@ -1,12 +1,14 @@
 import Darwin
 import Foundation
 
-struct ScanOptions {
+struct ScanOptions: Codable, Equatable {
     var followMounts = false
     var skipHidden = false
     var minimumSize: Int64 = 0
     // Shell patterns. A pattern with a slash matches the whole path, others match one name.
     var excluded: [String] = []
+    // Folders that only show their size.
+    var sealed: Set<String> = []
 
     func isExcluded(_ name: String, _ path: String) -> Bool {
         excluded.contains { fnmatch($0, $0.contains("/") ? path : name, FNM_CASEFOLD) == 0 }
@@ -16,8 +18,17 @@ struct ScanOptions {
         ScanOptions(followMounts: defaults.bool(forKey: "followMounts"), skipHidden: defaults.bool(forKey: "skipHidden"),
                     minimumSize: Int64(min(max(0, defaults.integer(forKey: "minimumSize")), 1 << 50)) * 1000,
                     excluded: (defaults.string(forKey: "excluded") ?? "").split(whereSeparator: \.isNewline)
-                        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+                        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
+                    sealed: defaults.bool(forKey: "hideProtected") ? Set(ProtectedFolders.list(defaults)) : [])
     }
+}
+
+// Folders that the person chose in Settings. MacDirStat never deletes or changes anything in them.
+enum ProtectedFolders {
+    static func list(_ defaults: UserDefaults = .standard) -> [String] { defaults.stringArray(forKey: "protectedFolders") ?? [] }
+    static func contains(_ path: String) -> Bool { list().contains { path == $0 || path.startsExactly(with: $0 == "/" ? "/" : $0 + "/") } }
+    static func add(_ paths: [String]) { UserDefaults.standard.set(list() + paths.filter { !list().contains($0) }, forKey: "protectedFolders") }
+    static func remove(_ paths: [String]) { UserDefaults.standard.set(list().filter { !paths.contains($0) }, forKey: "protectedFolders") }
 }
 
 struct ScanProgress {
@@ -67,9 +78,19 @@ func avoidCloudDownloads() {
 // Reads folders on several threads with getattrlistbulk, which returns names and sizes without a stat call for each file.
 // The threads never change nodes that are already in the tree. They hand over each folder, and advance() adds it.
 final class Scanner: @unchecked Sendable {
+    // Tells whether a folder is still the same one with the same access.
+    private struct Known: Equatable {
+        let identity: Int32, mode: UInt16, owner: UInt32
+        init(_ node: Node) { (identity, mode, owner) = (node.type, node.mode, node.owner) }
+    }
+
     private struct Job {
         let node: Node
         let path: String
+        // It is a protected folder or inside one.
+        var sealed = false
+        // The folders that were in it at the last scan.
+        var known: [String: Known]?
     }
 
     // Scheduled scans run slower, so they don’t get in the way.
@@ -91,9 +112,11 @@ final class Scanner: @unchecked Sendable {
     private var blocks = [ObjectIdentifier: BlockMap]()
     private let wholeDisk: Bool
     private let systemContainer: String?
+    private let part: Bool
 
-    // Set wholeDisk when refreshing part of a scan of the startup disk.
-    init(_ targets: [String], options: ScanOptions = ScanOptions(), wholeDisk: Bool = false) {
+    // Set wholeDisk when refreshing part of a scan of the startup disk. A part of a scan can be a protected folder, while a chosen one always shows its contents.
+    init(_ targets: [String], options: ScanOptions = ScanOptions(), wholeDisk: Bool = false, part: Bool = false) {
+        self.part = part
         // A folder inside another selected folder would be counted twice.
         let clean = targets.map { $0.count > 1 && $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
         self.targets = clean.enumerated().filter { index, path in
@@ -138,10 +161,12 @@ final class Scanner: @unchecked Sendable {
                 node.modified = Int64(info.st_mtimespec.tv_sec)
                 node.owner = info.st_uid
                 node.mode = info.st_mode
+                node.type = Self.identity(info.st_ino)
             }
+            if part, options.sealed.contains(path) { node.flags.insert(.sealed) }
             return node
         }
-        jobs = roots.map { Job(node: $0, path: $0.name) }
+        jobs = roots.map { Job(node: $0, path: $0.name, sealed: $0.flags.contains(.sealed)) }
 
         let root: Node
         if roots.count == 1 { root = roots[0] } else {
@@ -151,6 +176,27 @@ final class Scanner: @unchecked Sendable {
         }
         let tree = FileTree(root: root)
         tree.beginReading()
+        startThreads()
+        return tree
+    }
+
+    // Reads folders of an earlier scan again. Folders inside them that are still the same are left alone, unless everything in them has to be read.
+    // The tree stays as it is until it applies the result.
+    func reread(_ tree: FileTree, _ folders: [(node: Node, everything: Bool)]) -> (folders: [FolderContents], extensions: [String], links: [ObjectIdentifier: HardLink], blocks: [ObjectIdentifier: BlockMap]) {
+        extensionNames = tree.extensions
+        extensionIDs = Dictionary(tree.extensions.enumerated().map { ($1, Int32($0)) }, uniquingKeysWith: { first, _ in first })
+        jobs = folders.map { node, everything in
+            Job(node: node, path: node.path, sealed: node.flags.contains(.sealed), known: everything ? nil
+                : Dictionary(tree.contents(node).filter { !$0.isLeaf }.map { ($0.name, Known($0)) }, uniquingKeysWith: { first, _ in first }))
+        }
+        startThreads()
+        group.wait()
+        return (ready, extensionNames, links, blocks)
+    }
+
+    static func identity(_ inode: UInt64) -> Int32 { Int32(truncatingIfNeeded: inode ^ inode >> 32) }
+
+    private func startThreads() {
         for _ in 0..<max(2, min(16, ProcessInfo.processInfo.activeProcessorCount)) {
             group.enter()
             let thread = Thread { [self] in work(); group.leave() }
@@ -158,7 +204,6 @@ final class Scanner: @unchecked Sendable {
             thread.stackSize = 1 << 20
             thread.start()
         }
-        return tree
     }
 
     // Adds the folders that were read since the last call.
@@ -214,6 +259,7 @@ final class Scanner: @unchecked Sendable {
         var children = [Node](), next = [Job](), found = [(ObjectIdentifier, HardLink)](), maps = [(ObjectIdentifier, BlockMap)]()
         var bytes: Int64 = 0, lengths: Int64 = 0
         var files = 0, unreadable = 0
+        var kept = Set<ObjectIdentifier>()
         // Other threads may read this node, so its flags are handed over with the contents.
         var flags: Flags = []
 
@@ -283,7 +329,12 @@ final class Scanner: @unchecked Sendable {
                         let mount = given.dirattr & attrgroup_t(ATTR_DIR_MOUNTSTATUS) != 0 ? take(UInt32.self) : 0
                         if wholeDisk && Volumes.firmlinkTargets.contains(path) { continue }
                         if mount & UInt32(DIR_MNTSTATUS_MNTPOINT) != 0 && !entersMount(path) { child.flags.insert(.skippedMount) }
-                        else if failure == 0 { next.append(Job(node: child, path: path)) }
+                        else if failure == 0 {
+                            child.type = Self.identity(inode)
+                            let seals = !job.sealed && !options.sealed.isEmpty && options.sealed.contains(path)
+                            if seals { child.flags.insert(.sealed) }
+                            if job.known?[name] == Known(child) { kept.insert(ObjectIdentifier(child)) } else { next.append(Job(node: child, path: path, sealed: job.sealed || seals)) }
+                        }
                     } else {
                         let linkCount = given.fileattr & attrgroup_t(ATTR_FILE_LINKCOUNT) != 0 ? take(UInt32.self) : 1
                         child.logical = given.fileattr & attrgroup_t(ATTR_FILE_TOTALSIZE) != 0 ? take(Int64.self) : 0
@@ -316,7 +367,7 @@ final class Scanner: @unchecked Sendable {
             }
         }
         Node.sort(&children, logical)
-        let contents = FolderContents(node: node, children: children, reading: next.map(\.node), flags: flags, files: files, physical: bytes, logical: lengths)
+        let contents = FolderContents(node: node, children: children, reading: next.map(\.node), sealed: job.sealed, kept: kept, flags: flags, files: files, physical: bytes, logical: lengths)
 
         condition.withLock {
             // A folder is always handed over before the folders inside it.

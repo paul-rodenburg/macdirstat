@@ -58,7 +58,20 @@ enum Cleanup {
         return isProtected(path: node.path)
     }
 
-    static func isProtected(path: String) -> Bool {
+    static func isProtected(path: String) -> Bool { isSystem(path) || isChosen(path) }
+
+    // In a folder that the person protects, or around one.
+    static func isChosen(_ path: String) -> Bool {
+        let folders = ProtectedFolders.list()
+        guard !folders.isEmpty else { return false }
+        let clean = location(path)
+        return folders.contains { folder in
+            let folder = location(folder)
+            return clean == folder || clean.startsExactly(with: folder == "/" ? "/" : folder + "/") || folder.startsExactly(with: clean == "/" ? "/" : clean + "/")
+        }
+    }
+
+    private static func isSystem(_ path: String) -> Bool {
         let clean = location(path), home = location(NSHomeDirectory())
         if system.contains(clean) || clean == home || home.startsExactly(with: clean + "/") { return true }
         if ["/system/", "/bin/", "/sbin/"].contains(where: clean.startsExactly) { return true }
@@ -70,7 +83,9 @@ enum Cleanup {
 
     // One spelling for each place. Paths can lead there through links, with other capitals or with extra parts such as "..".
     // The item itself can be a link, which is safe to delete.
-    private static func location(_ path: String) -> String {
+    private static func location(_ path: String) -> String { place(path).lowercased() }
+
+    static func place(_ path: String) -> String {
         func resolved(_ path: String) -> String? {
             guard let result = realpath(path, nil) else { return nil }
             defer { free(result) }
@@ -80,8 +95,7 @@ enum Cleanup {
         var result = "/" + parts.joined(separator: "/")
         if parts.last == ".." { result = resolved(path) ?? result }
         else if let last = parts.last, let folder = resolved("/" + parts.dropLast().joined(separator: "/")) { result = (folder == "/" ? "" : folder) + "/" + last }
-        result = result.lowercased()
-        let data = "/system/volumes/data"
+        let data = "/System/Volumes/Data"
         return result.startsExactly(with: data + "/") ? result.dropping(data) : result
     }
 
@@ -104,17 +118,16 @@ enum Cleanup {
     }
 
     // Deepest folders first, so a folder that only holds empty folders is also removed. rmdir never removes files.
-    static func removeEmptyFolders(in path: String) throws -> Int {
+    static func removeEmptyFolders(in path: String) -> [String] {
         var folders = [String]()
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        guard let items = FileManager.default.enumerator(at: URL(fileURLWithPath: path), includingPropertiesForKeys: keys, options: [.skipsPackageDescendants]) else { return 0 }
+        guard let items = FileManager.default.enumerator(at: URL(fileURLWithPath: path), includingPropertiesForKeys: keys, options: [.skipsPackageDescendants]) else { return [] }
         for case let url as URL in items {
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey])
             if values?.isDirectory == true, values?.isSymbolicLink != true, values?.isPackage != true { folders.append(url.path) }
         }
-        return folders.sorted { $0.utf8.count > $1.utf8.count }.reduce(0) { count, folder in
-            guard !isProtected(path: folder) else { return count }
-            return rmdir(folder) == 0 ? count + 1 : count
+        return folders.sorted { $0.utf8.count > $1.utf8.count }.filter { folder in
+            !isProtected(path: folder) && rmdir(folder) == 0
         }
     }
 

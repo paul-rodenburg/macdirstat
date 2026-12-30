@@ -12,7 +12,7 @@ enum Icons {
 
     static func image(_ node: Node) -> NSImage {
         if node.kind == .volume, node.name.contains("://") {
-            return NSImage(systemSymbolName: node.name.hasPrefix("mtp://") ? "cable.connector" : "cloud", accessibilityDescription: nil)!
+            return NSImage(systemSymbolName: node.name.hasPrefix("mtp://") ? "cable.connector" : node.name.hasPrefix("sftp://") ? "server.rack" : "cloud", accessibilityDescription: nil)!
         }
         let suffix = Node.fileExtension(node.name)
         let key: String
@@ -613,9 +613,11 @@ private final class TextCell: NSTableCellView {
     override var backgroundStyle: NSView.BackgroundStyle { didSet { progress.needsDisplay = true } }
 
     func badge(_ node: Node?) {
+        let protected = ProtectedFolders.list()
         let info: (String, String)? = if let node {
             if DeletionQueue.shared.isInReview(node.path) { ("text.badge.minus", String(localized: "In the deletion queue")) }
             else if node.flags.contains(.unreadable) { ("lock.fill", String(localized: "MacDirStat can’t read this item")) }
+            else if !protected.isEmpty, !node.isLeaf, protected.contains(node.path) { ("lock.shield", String(localized: "Protected folder")) }
             else if node.flags.contains(.cloudOnly) { ("icloud.and.arrow.down", String(localized: "Only in the cloud")) }
             else if node.flags.contains(.skippedMount) { ("externaldrive", String(localized: "Another volume. Scan it separately.")) }
             else if node.flags.contains(.sharedLink) { ("link", String(localized: "Hard link. Its size is counted at another path.")) }

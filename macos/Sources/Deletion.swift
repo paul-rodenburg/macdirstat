@@ -24,6 +24,10 @@ final class DeletionJob: @unchecked Sendable {
     private var count = 0
     private var cancelled = false
     private var errors = [String]()
+    // Where the item is in the Trash, to put it back later.
+    private(set) var moved: Trashed?
+    // Already missing items also finish with .done, but don't belong in deletion history.
+    private(set) var didRemove = false
 
     init(_ path: String, _ mode: Mode, _ identity: Identity?) {
         self.path = path
@@ -40,12 +44,24 @@ final class DeletionJob: @unchecked Sendable {
         // Something else already removed it.
         guard let now = Identity(path) else { return .done }
         guard now == identity else { return .failed(String(localized: "Another item is now at this path, so nothing was deleted.")) }
-        guard !Cleanup.isProtected(path: path) else { return .failed(String(localized: "macOS needs this item.")) }
+        guard !Cleanup.isProtected(path: path) else { return .failed(Cleanup.isChosen(path) ? String(localized: "This is in a protected folder.") : String(localized: "macOS needs this item.")) }
         if isCancelled { return .stopped }
         if mode == .trash {
             do {
-                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                var place: NSURL?
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &place)
+                didRemove = true
+                moved = place?.path.flatMap { Trashed(path: path, trash: $0) }
                 return .done
+            } catch CocoaError.fileWriteNoPermission where path.hasPrefix("/Applications/") && path.hasSuffix(".app") {
+                // Apps from the App Store belong to macOS. Finder asks for a password and then moves them.
+                switch Finder.run("on run argv", "tell application \"Finder\" to return POSIX path of ((delete (POSIX file (item 1 of argv) as alias)) as alias)", "end run", arguments: [path]) {
+                case .success(let place):
+                    didRemove = true
+                    moved = Trashed(path: path, trash: place.count > 1 && place.hasSuffix("/") ? String(place.dropLast()) : place)
+                    return .done
+                case .failure(let error): return .failed(error.localizedDescription)
+                }
             } catch { return .failed(error.localizedDescription) }
         }
         return delete()
@@ -72,7 +88,10 @@ final class DeletionJob: @unchecked Sendable {
         // Symbolic links are removed, not followed, and other volumes inside the folder are left alone.
         let result = removefile(path, state, removefile_flags_t(REMOVEFILE_RECURSIVE))
         let code = errno
-        guard Cleanup.exists(path) else { return .done }
+        guard Cleanup.exists(path) else {
+            didRemove = result == 0 && removed > 0
+            return .done
+        }
         if isCancelled { return .stopped }
         let list = lock.withLock { errors }
         if let first = list.first {
@@ -91,14 +110,52 @@ final class DeletionJob: @unchecked Sendable {
 
     // Finder shows its own progress and asks for a password if it needs one.
     private func emptyTrash() -> Outcome {
-        let process = Process(), pipe = Pipe()
+        switch Finder.run("with timeout of 86400 seconds", "tell application \"Finder\" to empty trash", "end timeout") {
+        case .success: .done
+        case .failure(let error): .failed(error.message.isEmpty ? String(localized: "Finder could not empty the Trash.") : error.message)
+        }
+    }
+}
+
+private enum Finder {
+    // Paths are arguments, never part of the script.
+    static func run(_ lines: String..., arguments: [String] = []) -> Result<String, AppError> {
+        let process = Process(), output = Pipe(), errors = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", "with timeout of 86400 seconds", "-e", "tell application \"Finder\" to empty trash", "-e", "end timeout"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = pipe
-        do { try process.run() } catch { return .failed(error.localizedDescription) }
-        let message = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.arguments = lines.flatMap { ["-e", $0] } + arguments
+        process.standardOutput = output
+        process.standardError = errors
+        do { try process.run() } catch { return .failure(AppError(error.localizedDescription)) }
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .newlines)
+        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         process.waitUntilExit()
-        return process.terminationStatus == 0 ? .done : .failed(message.isEmpty ? String(localized: "Finder could not empty the Trash.") : message.trimmingCharacters(in: .whitespacesAndNewlines))
+        return process.terminationStatus == 0 ? .success(text) : .failure(AppError(message))
+    }
+}
+
+// An item in the Trash and the place where it was.
+struct Trashed: Sendable {
+    let path: String
+    let trash: String
+    let identity: DeletionJob.Identity
+
+    init?(path: String, trash: String) {
+        guard let identity = DeletionJob.Identity(trash) else { return nil }
+        (self.path, self.trash, self.identity) = (path, trash, identity)
+    }
+
+    // Never replaces another item.
+    func putBack() throws {
+        let name = (path as NSString).lastPathComponent, folder = (path as NSString).deletingLastPathComponent
+        guard DeletionJob.Identity(trash) == identity else { throw AppError(String(localized: "“\(name)” is no longer in the Trash.")) }
+        guard !Cleanup.exists(path) else { throw AppError(String(localized: "Another item is now at the old place of “\(name)”.")) }
+        guard Cleanup.exists(folder) else { throw AppError(String(localized: "The folder of “\(name)” no longer exists.")) }
+        if renamex_np(trash, path, UInt32(RENAME_EXCL)) == 0 { return }
+        let code = errno
+        guard code == EPERM || code == EACCES else { throw AppError("“\(name)”: " + String(cString: strerror(code))) }
+        // Without Full Disk Access only Finder can take items out of the Trash.
+        let result = Finder.run("on run argv", "tell application \"Finder\"", "set found to move (POSIX file (item 1 of argv) as alias) to (POSIX file (item 2 of argv) as alias)",
+                                "if name of found is not (item 3 of argv) then set name of found to (item 3 of argv)", "end tell", "end run", arguments: [trash, folder, name.replacingOccurrences(of: ":", with: "/")])
+        if case .failure(let error) = result { throw error }
     }
 }

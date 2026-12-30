@@ -1,7 +1,9 @@
+import AppKit
 import CoreServices
 import CryptoKit
 import Darwin
 import Foundation
+import Observation
 
 final class TaskProgress: @unchecked Sendable {
     private let lock = NSLock()
@@ -64,10 +66,12 @@ final class DuplicateGroup {
 }
 
 enum Duplicates {
-    static func find(in root: Node, minimum: Int64, algorithm: DuplicateHash = .sha256, progress: TaskProgress) -> [DuplicateGroup] {
+    // Files of "below" bytes and more are left out, for when those were compared before.
+    static func find(in root: Node, minimum: Int64, below: Int64 = .max, algorithm: DuplicateHash = .sha256, progress: TaskProgress) -> [DuplicateGroup] {
+        _ = Unused.keepDates
         var sizes = [Int64: [Node]]()
         let finished = root.search { node in
-            if node.kind == .file, node.logical >= max(1, minimum), node.flags.isDisjoint(with: [.symlink, .sharedLink, .cloudOnly, .unreadable]) {
+            if node.kind == .file, node.logical >= max(1, minimum), node.logical < below, node.flags.isDisjoint(with: [.symlink, .sharedLink, .cloudOnly, .unreadable]) {
                 sizes[node.logical, default: []].append(node)
             }
             return !progress.isCancelled
@@ -159,6 +163,88 @@ enum Duplicates {
     }
 }
 
+// Folders with the same names, structure and contents. Icons of folders and notes of Finder don’t count.
+enum DuplicateFolders {
+    private static let ignored: Set<String> = [".DS_Store", ".localized", "Icon\r"]
+
+    static func find(in root: Node, minimum: Int64, algorithm: DuplicateHash = .sha256, progress: TaskProgress) -> [DuplicateGroup] {
+        _ = Unused.keepDates
+        // Each different combination of names and sizes gets a number, starting with the deepest folders.
+        var numbers = [String: Int](), folders = [Int: [Node]]()
+        func shape(_ node: Node) -> (id: Int, size: Int64)? {
+            guard !progress.isCancelled, node.flags.isDisjoint(with: [.unreadable, .cloudOnly, .skippedMount, .sealed]) else { return nil }
+            var parts = [String](), size: Int64 = 0, complete = true
+            for child in node.children where child.isReal && !ignored.contains(child.name) {
+                if child.isLeaf {
+                    guard child.flags.isDisjoint(with: [.unreadable, .cloudOnly]) else { complete = false; continue }
+                    parts.append("\(child.flags.contains(.symlink) ? "l" : "f")\(child.logical)/" + child.name)
+                    size = size.adding(child.logical)
+                } else if let inner = shape(child) { parts.append("d\(inner.id)/" + child.name); size = size.adding(inner.size) } else { complete = false }
+            }
+            guard complete, !node.flags.contains(.root), node.kind == .folder else { return nil }
+            let key = parts.sorted().joined(separator: "\n")
+            let id = numbers[key] ?? numbers.count
+            numbers[key] = id
+            if size >= max(1, minimum) { folders[id, default: []].append(node) }
+            return (id, size)
+        }
+        for node in root.kind == .computer ? root.children : [root] { _ = shape(node) }
+
+        // Compare the start of large files first, because most differences show there.
+        let head: Int64 = 128 * 1024
+        var groups = folders.values.filter { $0.count > 1 }, result = [ObjectIdentifier: String]()
+        for limit in [head, nil] {
+            var files = [ObjectIdentifier: Node]()
+            for group in groups { for folder in group { folder.visit { if $0.isLeaf, !ignored.contains($0.name) { files[ObjectIdentifier($0)] = $0 } } } }
+            let hashes = hash(Array(files.values), limit: limit, algorithm, progress)
+            guard !progress.isCancelled else { return [] }
+            var digests = [ObjectIdentifier: String]()
+            func digest(_ node: Node) -> String {
+                if node.isLeaf { return hashes[ObjectIdentifier(node)] ?? "unreadable \(ObjectIdentifier(node))" }
+                if let known = digests[ObjectIdentifier(node)] { return known }
+                let text = node.children.filter { $0.isReal && !ignored.contains($0.name) }.map { digest($0) + "/" + $0.name }.sorted().joined(separator: "\n")
+                let result = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+                digests[ObjectIdentifier(node)] = result
+                return result
+            }
+            groups = groups.flatMap { Dictionary(grouping: $0, by: digest).values.filter { $0.count > 1 } }
+            for group in groups { for folder in group { result[ObjectIdentifier(folder)] = digests[ObjectIdentifier(folder)] } }
+        }
+        // Folders inside duplicates that are in the same places say nothing new.
+        var owner = [ObjectIdentifier: Int]()
+        for (index, group) in groups.enumerated() { for folder in group { owner[ObjectIdentifier(folder)] = index } }
+        return groups.filter { group in
+            let parents = group.map { $0.parent.flatMap { owner[ObjectIdentifier($0)] } }
+            // Copies of a folder inside one duplicate are still worth showing.
+            return parents.contains(nil) || Set(parents).count > 1 || Set(group.compactMap { $0.parent.map(ObjectIdentifier.init) }).count < group.count
+        }.map { group in
+            let files = group.sorted { ($0.modified, $0.path) < ($1.modified, $1.path) }
+            return DuplicateGroup(algorithm: algorithm, hash: result[ObjectIdentifier(files[0])] ?? "", size: files[0].logical, files: files, clones: [:])
+        }.sorted { ($0.reclaimable, $0.size) > ($1.reclaimable, $1.size) }
+    }
+
+    private static func hash(_ files: [Node], limit: Int64?, _ algorithm: DuplicateHash, _ progress: TaskProgress) -> [ObjectIdentifier: String] {
+        let lock = NSLock(), queue = OperationQueue()
+        var result = [ObjectIdentifier: String]()
+        queue.maxConcurrentOperationCount = 6
+        progress.expect(files.total { min($0.logical, limit ?? .max) })
+        for start in stride(from: 0, to: files.count, by: 32) {
+            queue.addOperation {
+                avoidCloudDownloads()
+                for file in files[start..<min(start + 32, files.count)] {
+                    guard !progress.isCancelled else { return }
+                    let path = file.path
+                    let hash = file.flags.contains(.symlink) ? (try? FileManager.default.destinationOfSymbolicLink(atPath: path)).map { "link " + $0 }
+                        : Duplicates.hash(path, algorithm: algorithm, limit: limit, progress)
+                    if let hash { lock.withLock { result[ObjectIdentifier(file)] = hash } }
+                }
+            }
+        }
+        queue.waitUntilAllOperationsAreFinished()
+        return result
+    }
+}
+
 // Large files that nobody opened or changed for a long time.
 enum Unused {
     struct Item {
@@ -167,6 +253,7 @@ enum Unused {
     }
 
     static func find(in root: Node, minimum: Int64, before: Date, home: String = NSHomeDirectory(), progress: TaskProgress) -> [Item] {
+        _ = Unused.keepDates
         let limit = Int64(before.timeIntervalSince1970)
         // Apps manage the files here on their own, and macOS doesn’t record when they use them.
         let library = home + "/Library", synced = [library + "/Mobile Documents", library + "/CloudStorage"]
@@ -205,6 +292,9 @@ enum Unused {
             .contains(Node.fileExtension(name))
     }
 
+    // Reading files to compare them or to look into archives isn't using them. This also counts for the programs that MacDirStat starts.
+    static let keepDates: Void = { _ = setiopolicy_np(IOPOL_TYPE_VFS_ATIME_UPDATES, IOPOL_SCOPE_PROCESS, IOPOL_ATIME_UPDATES_OFF) }()
+
     // Finder’s "last opened" date only covers files that were opened by an app, so other dates count too.
     static func lastUsed(_ path: String) -> Int64 {
         var info = stat()
@@ -219,9 +309,9 @@ enum Unused {
     }
 }
 
-struct SearchQuery: Equatable {
-    enum Mode: String, CaseIterable, Identifiable { case contains = "Contains", wildcard = "Wildcard", regex = "Regular Expression"; var id: Self { self } }
-    enum Target: String, CaseIterable, Identifiable { case all = "Files and Folders", files = "Files", folders = "Folders"; var id: Self { self } }
+struct SearchQuery: Codable, Equatable {
+    enum Mode: String, Codable, CaseIterable, Identifiable { case contains = "Contains", wildcard = "Wildcard", regex = "Regular Expression"; var id: Self { self } }
+    enum Target: String, Codable, CaseIterable, Identifiable { case all = "Files and Folders", files = "Files", folders = "Folders"; var id: Self { self } }
     var text = ""
     var mode = Mode.contains
     var target = Target.all
@@ -230,10 +320,11 @@ struct SearchQuery: Equatable {
     var minimum: Int64 = 0
     var maximum: Int64 = 0
     var owner = ""
+    var category: Category?
 
     static let limit = 50_000
 
-    func run(in root: Node, logical: Bool, progress: TaskProgress) throws -> [Node] {
+    func run(in root: Node, logical: Bool, tree: FileTree? = nil, progress: TaskProgress) throws -> [Node] {
         var regex: NSRegularExpression?
         if mode == .regex, !text.isEmpty { regex = try NSRegularExpression(pattern: text, options: caseSensitive ? [] : .caseInsensitive) }
         let folded = caseSensitive ? text : text.lowercased()
@@ -244,6 +335,7 @@ struct SearchQuery: Equatable {
             let size = node.size(logical)
             guard target == .all || (target == .files) == node.isLeaf, size >= minimum, maximum == 0 || size <= maximum,
                   owner.isEmpty || Owners.name(node.owner).localizedCaseInsensitiveContains(owner) else { return !progress.isCancelled }
+            if let category { guard node.isLeaf, tree?.category(node) == category else { return !progress.isCancelled } }
             let value = wholePath ? node.path : node.name
             let match: Bool
             if text.isEmpty { match = true } else {
@@ -266,6 +358,48 @@ struct SearchQuery: Equatable {
         let result = needle.withCString { needle in value.withCString { exact ? strstr($0, needle) != nil : strcasestr($0, needle) != nil } }
         return result
     }
+}
+
+// A search with a name, which stays in the sidebar.
+struct SavedSearch: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var query: SearchQuery
+}
+
+@MainActor @Observable
+final class SavedSearches {
+    static let shared = SavedSearches()
+    private let defaults: UserDefaults
+    var items: [SavedSearch] { didSet { defaults.set(try? JSONEncoder().encode(items), forKey: "savedSearches") } }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        items = defaults.data(forKey: "savedSearches").flatMap { try? JSONDecoder().decode([SavedSearch].self, from: $0) } ?? []
+    }
+
+    func add(_ name: String, _ query: SearchQuery) -> SavedSearch {
+        let item = SavedSearch(name: name, query: query)
+        items.append(item)
+        return item
+    }
+
+    // Asks for the name of a search. Returns nil when the person cancels.
+    static func askName(_ name: String) -> String? {
+        let alert = NSAlert(), field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        alert.messageText = String(localized: "Name of this search")
+        field.stringValue = name
+        alert.accessoryView = field
+        alert.addButton(withTitle: String(localized: "Save"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    func rename(_ id: UUID, _ name: String) { if let index = items.firstIndex(where: { $0.id == id }) { items[index].name = name } }
+    func remove(_ id: UUID) { items.removeAll { $0.id == id } }
 }
 
 enum Owners {

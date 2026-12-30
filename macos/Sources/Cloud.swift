@@ -5,7 +5,7 @@ import Security
 // A place on a server. It never holds a password, so it can be saved and shown.
 struct CloudTarget: Codable, Hashable, Identifiable {
     enum Service: String, Codable, CaseIterable, Identifiable {
-        case s3 = "S3", azure = "Azure Blob Storage", webdav = "WebDAV"
+        case sftp = "SFTP (SSH)", s3 = "S3", azure = "Azure Blob Storage", webdav = "WebDAV"
         var id: Self { self }
     }
 
@@ -28,7 +28,9 @@ struct CloudTarget: Codable, Hashable, Identifiable {
         case .s3: "s3://" + bucket
         case .azure: "azure://" + account + "/" + bucket
         case .webdav: endpoint
+        case .sftp: "sftp://" + (account.isEmpty ? "" : account + "@") + endpoint
         }
+        if service == .sftp { return prefix.isEmpty ? place : place + (prefix.hasPrefix("/") ? "" : "/~/") + prefix }
         return prefix.isEmpty ? place : place + "/" + prefix
     }
 
@@ -40,6 +42,19 @@ struct CloudTarget: Codable, Hashable, Identifiable {
         result.endpoint = trim(endpoint)
         while result.endpoint.hasSuffix("/") { result.endpoint.removeLast() }
         (result.region, result.account, result.bucket, result.prefix) = (trim(region), trim(account), path(bucket), path(prefix))
+        if service == .sftp {
+            if let match = result.endpoint.wholeMatch(of: /(?:(?:sftp|ssh):\/\/)?(?:([^@\/]+)@)?(.+)/) {
+                if let user = match.output.1 { result.account = String(user) }
+                result.endpoint = String(match.output.2)
+            }
+            guard SFTPScanner.address(result.endpoint) != nil else { throw AppError(String(localized: "Enter the name or address of the server.")) }
+            guard result.account.isEmpty || result.account.wholeMatch(of: /[A-Za-z0-9_][^\s\/:]*/) != nil else { throw AppError(String(localized: "Enter the user name of the server.")) }
+            // Here a slash makes a difference: folders without one are in the home folder.
+            result.prefix = trim(prefix)
+            while result.prefix.count > 1, result.prefix.hasSuffix("/") { result.prefix.removeLast() }
+            if result.prefix.hasPrefix("~/") { result.prefix.removeFirst(2) } else if result.prefix == "~" { result.prefix = "" }
+            return result
+        }
         if service == .webdav, let parts = URLComponents(string: result.endpoint), parts.path.count > 1, result.prefix.isEmpty {
             // The address can include the folder.
             result.prefix = path(parts.path)
@@ -50,7 +65,7 @@ struct CloudTarget: Codable, Hashable, Identifiable {
                   parts.user == nil, parts.query == nil, parts.fragment == nil else { throw AppError(String(localized: "Enter a server address that starts with https://.")) }
             guard parts.scheme?.lowercased() == "https" || Self.isLocal(host) else { throw AppError(String(localized: "MacDirStat only uses http:// for servers in your own network. Use https:// for this server.")) }
         }
-        if service != .webdav {
+        if service == .s3 || service == .azure {
             guard result.bucket.wholeMatch(of: /[A-Za-z0-9$][A-Za-z0-9._-]*/) != nil else { throw AppError(service == .s3 ? String(localized: "Enter the name of the bucket.") : String(localized: "Enter the name of the container.")) }
         }
         if service == .s3 {
@@ -144,6 +159,7 @@ final class CloudScanner: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
         case .s3: try await listS3(builder)
         case .azure: try await listAzure(builder)
         case .webdav: try await listWebDAV(builder)
+        case .sftp: throw URLError(.unsupportedURL)
         }
         return builder.finish()
     }
@@ -424,7 +440,6 @@ final class CloudScanner: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
 
 // Turns a flat list of paths into folders.
 final class CloudTree {
-    private let target: CloudTarget
     private let options: ScanOptions
     private let tree: FileTree
     private let base: String
@@ -433,16 +448,18 @@ final class CloudTree {
     private var skipped = Set<String>()
     private(set) var files = 0
 
-    init(_ target: CloudTarget, _ options: ScanOptions) {
-        self.target = target
+    convenience init(_ target: CloudTarget, _ options: ScanOptions) { self.init(name: target.name, base: target.prefix.isEmpty ? "" : target.prefix + "/", options) }
+
+    init(name: String, base: String, _ options: ScanOptions) {
         self.options = options
-        let root = Node(target.name, .volume)
+        self.base = base
+        let root = Node(name, .volume)
         root.flags = .root
         tree = FileTree(root: root)
-        base = target.prefix.isEmpty ? "" : target.prefix + "/"
         folders[base] = root
     }
 
+    func has(_ folder: String) -> Bool { folders[folder] != nil }
     func incomplete() { tree.incomplete = true }
     func unreadable(_ folder: String) {
         folders[folder]?.flags.insert(.unreadable)

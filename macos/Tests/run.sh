@@ -15,14 +15,14 @@ flags=(-import-objc-header .build/mtp/libmtp.h -L .build/mtp -lmtp -lusb-1.0 -li
 if [[ -n "${SANITIZE:-}" ]]; then flags+=(-g "-sanitize=$SANITIZE"); export STACK=8; else flags+=(-whole-module-optimization); fi
 
 # The window checks have a start of their own instead of that of the app.
-mkdir -p "$tmp/app" "$tmp/engine" "$tmp/stress" "$tmp/window1" "$tmp/window2"
+mkdir -p "$tmp/app" "$tmp/engine" "$tmp/features" "$tmp/stress" "$tmp/window1" "$tmp/window2"
 sed 's/^@main$/@MainActor/' Sources/Application.swift > "$tmp/app/Application.swift"
 sources=()
 for file in Sources/*.swift; do [[ "$file" == Sources/Application.swift ]] || sources+=("$file"); done
 
 xcrun swiftc "${flags[@]}" \
-    Sources/{Model,MTP,SplitSizing,Scanner,TreemapLayout,Graph,Analysis,Reports,Cleanup,Localization,Deletion,History,Recents,Leftovers,Reclaim,Cloud,Disks,DiskAccess,WelcomeView,VersionInstaller,FreshInstall}.swift \
-    Tests/EngineChecks.swift Tests/StressChecks.swift -o "$tmp/EngineChecks" &
+    Sources/{Model,MTP,SplitSizing,Scanner,TreemapLayout,Graph,Analysis,Reports,Cleanup,Localization,Deletion,History,Recents,Leftovers,Reclaim,Cloud,Disks,Rescan,CleanupFinders,Explanations,SFTP,DiskAccess,WelcomeView,VersionInstaller,FreshInstall}.swift \
+    Tests/EngineChecks.swift Tests/FeatureChecks.swift Tests/StressChecks.swift -o "$tmp/EngineChecks" &
 engine=$!
 xcrun swiftc "${flags[@]}" -F .build/sparkle -framework Sparkle -Xlinker -rpath -Xlinker "$PWD/.build/sparkle" -module-name AppChecks -parse-as-library \
     "${sources[@]}" "$tmp/app/Application.swift" Tests/AppChecks.swift Tests/SidebarChecks.swift -o "$tmp/AppChecks"
@@ -30,17 +30,21 @@ wait "$engine"
 
 checks=()
 "$tmp/EngineChecks" "$tmp/engine" "$@" & checks+=($!)
+"$tmp/EngineChecks" --features "$tmp/features" & checks+=($!)
 "$tmp/EngineChecks" --stress "$tmp/stress" & checks+=($!)
 # Each number gives another series of random clicks.
+# Settings belong to the name of a program, so checks at the same time need different names.
 for seed in 1 2; do
-    { "$tmp/AppChecks" "$tmp/window$seed" "$seed" 15 >"$tmp/window$seed.txt" 2>&1 && echo "Window checks $seed passed"; } || { echo "Window checks $seed failed"; tail -n 15 "$tmp/window$seed.txt"; false; } &
+    ln "$tmp/AppChecks" "$tmp/AppChecks-window$seed"
+    { "$tmp/AppChecks-window$seed" "$tmp/window$seed" "$seed" 15 >"$tmp/window$seed.txt" 2>&1 && echo "Window checks $seed passed"; } || { echo "Window checks $seed failed"; tail -n 15 "$tmp/window$seed.txt"; false; } &
     checks+=($!)
 done
 # The sidebar has to draw the selected row in bold in every situation. The parts mostly wait, so they run side by side.
-parts=6
+parts=7
 for ((part = 0; part < parts; part++)); do
     mkdir "$tmp/sidebar$part"
-    { "$tmp/AppChecks" "$tmp/sidebar$part" "$part" 0 --sidebar "$parts" >"$tmp/sidebar$part.txt" 2>&1 && echo "Sidebar checks $((part + 1)) of $parts passed"; } ||
+    ln "$tmp/AppChecks" "$tmp/AppChecks-sidebar$part"
+    { "$tmp/AppChecks-sidebar$part" "$tmp/sidebar$part" "$part" 0 --sidebar "$parts" >"$tmp/sidebar$part.txt" 2>&1 && echo "Sidebar checks $((part + 1)) of $parts passed"; } ||
         { echo "Sidebar checks $((part + 1)) of $parts failed"; grep -E "^(FAILED|ok)|terminating" "$tmp/sidebar$part.txt" | head -n 20; false; } &
     checks+=($!)
 done

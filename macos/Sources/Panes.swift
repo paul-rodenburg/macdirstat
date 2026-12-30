@@ -21,13 +21,18 @@ struct PaneView: View {
             if let results = session.results {
                 VStack(spacing: 0) {
                     bar(results.count >= SearchQuery.limit ? String(localized: "First \(results.count.formatted()) results") : Format.count(results.count, "result")) {
+                        if session.savedSearch == nil {
+                            Button("Save Search…") {
+                                if let name = SavedSearches.askName(session.query.text) { session.mark(SavedSearches.shared.add(name, session.query)) }
+                            }
+                        }
                         Button("Edit Search…") { session.sheet = .search }
                     }
                     if results.isEmpty { ContentUnavailableView.search(text: session.query.text).frame(maxHeight: .infinity) }
                     else { FileOutline(session: session, content: .list(results), pane: .search) }
                 }
             } else {
-                empty(String(localized: "Search this scan"), "magnifyingglass", String(localized: "Find files and folders by name, size or owner."), String(localized: "Search…")) { session.sheet = .search }
+                SearchStart(session: session)
             }
         case .duplicates: duplicates
         case .permissions:
@@ -38,7 +43,10 @@ struct PaneView: View {
                     else { FileOutline(session: session, content: .list(findings), pane: .permissions) }
                 }
             } else {
-                empty(String(localized: "Check permissions"), "lock.shield", String(localized: "Find items that everyone can change, that run as another user or that have a different owner than their folder."), String(localized: "Check Permissions")) { session.findPermissions() }
+                AutoStart(ready: session.idle, start: session.findPermissions) {
+                    StartPage(icon: "lock.shield", title: String(localized: "Check permissions"), text: String(localized: "Find items that everyone can change, that run as another user or that have a different owner than their folder."),
+                              button: String(localized: "Check Permissions"), start: session.findPermissions)
+                }
             }
         case .changes: ChangesView(session: session)
         case .unused: unused
@@ -49,43 +57,81 @@ struct PaneView: View {
     @ViewBuilder private var unused: some View {
         if let files = session.unused {
             VStack(spacing: 0) {
-                bar(Format.count(files.count, "file") + " · " + Format.size(files.reduce(0) { $0 + $1.physical })) { UnusedOptions(session: session) }
+                HStack {
+                    Text(Format.count(files.count, "file") + " · " + Format.size(files.reduce(0) { $0 + $1.physical })).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 8)
+                    UnusedOptionsButton(session: session)
+                }.padding(.horizontal, 16).padding(.vertical, 8)
                 if files.isEmpty { ContentUnavailableView("No unused files", systemImage: "checkmark.circle").frame(maxHeight: .infinity) }
                 else { FileOutline(session: session, content: .list(files), pane: .unused).id(Pane.unused) }
             }
         } else if session.tree?.imported == true {
             ContentUnavailableView("Not available in reports", systemImage: Pane.unused.icon, description: Text("Scan the folders on this Mac to find unused files."))
         } else {
-            ContentUnavailableView {
-                Label("Find large files you no longer use", systemImage: Pane.unused.icon)
-            } description: {
-                Text("Lists large files and apps that nobody opened or changed for a long time. Files that belong to macOS or to apps are left out.")
-            } actions: {
-                VStack(spacing: 10) {
-                    HStack(spacing: 16) { UnusedOptions(session: session) }
-                    Button("Find Unused Files") { session.findUnused() }.buttonStyle(.glassProminent).disabled(!session.idle)
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            StartPage(icon: Pane.unused.icon, title: String(localized: "Find large files you no longer use"), text: String(localized: "Lists large files and apps that nobody opened or changed for a long time. Files that belong to macOS or to apps are left out."),
+                      points: [String(localized: "Large files"), String(localized: "Apps")], button: String(localized: "Find Unused Files"), enabled: session.canChange, start: session.findUnused) {
+                VStack(spacing: 18) { UnusedOptions(session: session) }
+            }
         }
     }
 
     private func bar(_ text: String, @ViewBuilder _ actions: () -> some View) -> some View {
-        HStack {
-            Text(text).foregroundStyle(.secondary)
-            Spacer()
-            actions()
+        // A row that is too wide would push the whole page aside, so the buttons become a menu then.
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Text(text).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                Spacer()
+                actions()
+            }
+            HStack {
+                Text(text).foregroundStyle(.secondary).lineLimit(1).frame(minWidth: 0, alignment: .leading)
+                Spacer(minLength: 8)
+                Menu("More Options…", systemImage: "ellipsis") { actions() }.labelStyle(.iconOnly).menuIndicator(.hidden).buttonStyle(.glass).buttonBorderShape(.circle).fixedSize()
+            }
         }.padding(.horizontal, 16).padding(.vertical, 8)
     }
 
-    private func empty(_ title: String, _ icon: String, _ text: String, _ button: String, _ action: @escaping () -> Void) -> some View {
-        ContentUnavailableView {
-            Label(title, systemImage: icon)
-        } description: { Text(text) } actions: {
-            Button(button, action: action).buttonStyle(.glassProminent).disabled(!session.idle)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    private var duplicates: some View {
+        VStack(spacing: 0) {
+            // Before a search the choice is part of the start page.
+            if (session.comparesFolders ? session.duplicateFolders : session.duplicates) != nil {
+                HStack {
+                    DuplicateKind(session: session)
+                    Spacer(minLength: 8)
+                    DuplicateOptionsButton(session: session)
+                }.padding(.horizontal, 16).padding(.top, 10)
+            }
+            if session.comparesFolders { duplicateFolders } else { duplicateFiles }
+        }
     }
 
-    @ViewBuilder private var duplicates: some View {
+    private func duplicateStart(_ title: String, _ text: String) -> some View {
+        StartPage(icon: Pane.duplicates.icon, title: title, text: text, points: [String(localized: "Same size"), String(localized: "Same contents"), String(localized: "Extra copies")],
+                  button: String(localized: "Find Duplicates"), enabled: session.canChange, start: session.findDuplicates) {
+            VStack(spacing: 18) {
+                DuplicateKind(session: session)
+                DuplicateOptions(session: session)
+            }
+        }
+    }
+
+    @ViewBuilder private var duplicateFolders: some View {
+        if let groups = session.duplicateFolders {
+            VStack(spacing: 0) {
+                bar(String(localized: "\(Format.count(groups.count, "group")) · \(Format.size(groups.reduce(0) { $0 + $1.reclaimable })) can be freed")) {
+                    Button("Select Extra Copies") { session.selectExtraCopies() }.disabled(groups.isEmpty).help("Selects all but the oldest folder in each group")
+                }
+                if groups.isEmpty { ContentUnavailableView("No duplicates", systemImage: "checkmark.circle").frame(maxHeight: .infinity) }
+                else { FileOutline(session: session, content: .groups(groups), pane: .duplicates).id("folders") }
+            }
+        } else if session.tree?.imported == true {
+            ContentUnavailableView("Not available in reports", systemImage: "square.on.square", description: Text("Scan the folders on this Mac to compare files.")).frame(maxHeight: .infinity)
+        } else {
+            duplicateStart(String(localized: "Find duplicate folders"), String(localized: "Finds folders with exactly the same files and subfolders. Folders with items that can’t be read or that are only in the cloud are left out."))
+        }
+    }
+
+    @ViewBuilder private var duplicateFiles: some View {
         if let groups = session.duplicates {
             VStack(spacing: 0) {
                 bar(String(localized: "\(Format.count(groups.count, "group")) · \(Format.size(groups.reduce(0) { $0 + $1.reclaimable })) can be freed")) {
@@ -94,23 +140,63 @@ struct PaneView: View {
                     Button("Save Report…") { session.save(.duplicates) }.disabled(groups.isEmpty)
                 }
                 if groups.isEmpty { ContentUnavailableView("No duplicates", systemImage: "checkmark.circle").frame(maxHeight: .infinity) }
-                else { FileOutline(session: session, content: .groups(groups), pane: .duplicates) }
+                else { FileOutline(session: session, content: .groups(groups), pane: .duplicates).id("files") }
             }
         } else if session.tree?.imported == true {
             ContentUnavailableView("Not available in reports", systemImage: "square.on.square", description: Text("Scan the folders on this Mac to compare files."))
         } else {
-            ContentUnavailableView {
-                Label("Find duplicate files", systemImage: "square.on.square")
-            } description: {
-                Text("MacDirStat compares the full contents of files with the same size. It skips files that are only in the cloud.")
-            } actions: {
-                VStack {
-                    MinimumSizePicker().fixedSize()
-                    HashPicker().fixedSize()
-                }
-                Button("Find Duplicates") { session.findDuplicates() }.buttonStyle(.glassProminent).disabled(!session.idle)
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            duplicateStart(String(localized: "Find duplicate files"), String(localized: "MacDirStat compares the full contents of files with the same size. It skips files that are only in the cloud."))
         }
+    }
+}
+
+struct DuplicateKind: View {
+    @Bindable var session: Session
+    var body: some View {
+        GlassSwitch(title: "Duplicates", selection: $session.comparesFolders, items: [(false, "Files"), (true, "Folders")]).disabled(!session.idle)
+    }
+}
+
+struct DuplicateOptions: View {
+    let session: Session
+    @AppStorage("duplicateMinimum") private var minimum = 1000
+    var body: some View {
+        StepSlider(title: String(localized: "Larger than"), steps: Steps.duplicates, name: Steps.kilobytes, value: $minimum)
+            .onChange(of: minimum) { session.optionsChanged() }
+    }
+}
+
+private struct DuplicateOptionsButton: View {
+    let session: Session
+    @AppStorage("duplicateMinimum") private var minimum = 1000
+    var body: some View {
+        OptionsButton(summary: String(localized: "Larger than") + " " + Steps.kilobytes(minimum), all: Steps.duplicates.map { String(localized: "Larger than") + " " + Steps.kilobytes($0) }) { DuplicateOptions(session: session) }
+    }
+}
+
+// Finding by name starts here. The sheet has the other conditions.
+private struct SearchStart: View {
+    @Bindable var session: Session
+    @FocusState private var focused: Bool
+
+    private func search() {
+        guard session.idle, !session.searchText.isEmpty else { return }
+        var query = session.query
+        query.text = session.searchText
+        session.search(query)
+    }
+
+    var body: some View {
+        StartPage(icon: "magnifyingglass", title: String(localized: "Search this scan"), text: String(localized: "Find files and folders by name, size or owner."),
+                  points: [String(localized: "Name"), String(localized: "Size"), String(localized: "Category"), String(localized: "Owner")],
+                  button: String(localized: "Search"), buttonIcon: "magnifyingglass", enabled: session.idle && !session.searchText.isEmpty, start: search) {
+            VStack(spacing: 14) {
+                GlassSearchField(text: $session.searchText, prompt: "Name", height: 40, submit: search).font(.title3).focused($focused)
+                Button("More Options…") { session.sheet = .search }.buttonStyle(.link).disabled(!session.idle)
+            }
+        }
+        // Typing can begin right after a click. With the arrow keys, the sidebar keeps the keyboard.
+        .onAppear { if [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type) { focused = true } }
     }
 }
 
@@ -140,6 +226,7 @@ struct MinimumSizePicker: View {
 struct ChangesView: View {
     let session: Session
     @State private var selection: Set<Int> = []
+    @State private var opened = false
 
     var body: some View {
         let watcher = session.watcher
@@ -183,6 +270,12 @@ struct ChangesView: View {
                     NSWorkspace.shared.activateFileViewerSelecting(watcher.changes.filter { ids.contains($0.id) && Cleanup.exists($0.path) }.map { URL(fileURLWithPath: $0.path) })
                 }
             }
+            .task(id: session.canChange) {
+                guard session.canChange, !opened else { return }
+                opened = true
+                // Watching begins when this opens, unless it was stopped with a list that may still be of use.
+                if !watcher.running, watcher.changes.isEmpty { watcher.start(session.tree?.roots.map(\.name) ?? []) }
+            }
             .overlay { if watcher.changes.isEmpty { ContentUnavailableView(watcher.running ? String(localized: "No changes yet") : String(localized: "See files change while you work"), systemImage: Pane.changes.icon) } }
         }
     }
@@ -190,8 +283,9 @@ struct ChangesView: View {
 
 struct InspectorView: View {
     let session: Session
-    @Binding var highlight: Int32?
-    @State private var tab = "Types"
+    @Binding var highlight: Highlight?
+    @AppStorage("inspectorTab") private var tab = "Types"
+    @AppStorage("showCategories") private var categories = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -199,7 +293,13 @@ struct InspectorView: View {
                 Text("File Types").tag("Types")
                 Text("Details").tag("Details")
             }.viewSwitcher().labelsHidden().padding(.vertical, 10)
-            if tab == "Types" { types } else { DetailsView(session: session) }
+            if tab == "Types" {
+                Picker("Categories", selection: $categories) {
+                    Text("Categories").tag(true)
+                    Text("Extensions").tag(false)
+                }.pickerStyle(.menu).labelsHidden().fixedSize().padding(.bottom, 4)
+                types
+            } else { DetailsView(session: session) }
         }
     }
 
@@ -207,22 +307,31 @@ struct InspectorView: View {
         let _ = session.revision
         let logical = session.tree?.useLogical ?? false
         let total = max(1, session.tree?.used(logical) ?? 1)
-        return List(selection: $highlight) {
-            ForEach(session.tree?.types.prefix(500) ?? []) { type in
-                HStack(spacing: 9) {
-                    RoundedRectangle(cornerRadius: 4).fill(Color(cgColor: GraphPreset.calm.look.flat(type.color))).frame(width: 15, height: 15)
-                        .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.15)) }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(type.title).lineLimit(1)
-                        Text(Format.count(type.files, "file")).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 4)
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(Format.size(type.size(logical)))
-                        Text(Double(type.size(logical)) / Double(total), format: .share).font(.caption).foregroundStyle(.secondary)
-                    }.monospacedDigit()
+        func row(_ title: String, _ files: Int, _ size: Int64, _ icon: some View) -> some View {
+            HStack(spacing: 9) {
+                icon
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).lineLimit(1)
+                    Text(Format.count(files, "file")).font(.caption).foregroundStyle(.secondary)
                 }
-                .tag(type.id).accessibilityElement(children: .combine)
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(Format.size(size))
+                    Text(Double(size) / Double(total), format: .share).font(.caption).foregroundStyle(.secondary)
+                }.monospacedDigit()
+            }.accessibilityElement(children: .combine)
+        }
+        return List(selection: $highlight) {
+            if categories {
+                ForEach(session.tree?.categories ?? []) { item in
+                    row(item.id.title, item.files, item.size(logical), Image(systemName: item.id.icon).foregroundStyle(.tint).frame(width: 20))
+                        .tag(Highlight.category(item.id))
+                        .contextMenu { Button("Show Files") { session.search(SearchQuery(target: .files, category: item.id)) } }
+                }
+            } else { ForEach(session.tree?.types.prefix(500) ?? []) { type in
+                row(type.title, type.files, type.size(logical), RoundedRectangle(cornerRadius: 4).fill(Color(cgColor: GraphPreset.calm.look.flat(type.color))).frame(width: 15, height: 15)
+                    .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.15)) })
+                .tag(Highlight.type(type.id))
                 .contextMenu {
                     if !type.name.isEmpty {
                         Button("Find “.\(type.name)” Files") {
@@ -230,8 +339,9 @@ struct InspectorView: View {
                         }
                     }
                 }
-            }
+            } }
         }
+        .onChange(of: categories) { highlight = nil }
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom) {
             if highlight != nil { Button("Show All Types") { highlight = nil }.buttonStyle(.glass).padding(10) }
@@ -273,6 +383,15 @@ struct DetailsView: View {
                         if session.tree?.isRemote != true {
                             LabeledContent("Owner", value: Owners.name(node.owner))
                             LabeledContent("Permissions") { Text(Permissions.text(node)).monospaced() }
+                        }
+                    }
+                }
+                if node.isReal, session.tree?.isLocal == true, let about = Explanation.find(node.path) {
+                    Section("What Is This?") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let place = about.place { Text("Part of “\(place)”").font(.caption).foregroundStyle(.secondary) }
+                            Text(about.text).fixedSize(horizontal: false, vertical: true)
+                            Label(about.advice, systemImage: about.icon).font(.callout.weight(.medium)).foregroundStyle(about.verdict == .safe ? .green : about.verdict == .careful ? .orange : .red)
                         }
                     }
                 }
@@ -333,6 +452,12 @@ struct SearchSheet: View {
                 TextField("Name", text: $query.text)
                 Picker("Match", selection: $query.mode) { ForEach(SearchQuery.Mode.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }
                 Picker("Find", selection: $query.target) { ForEach(SearchQuery.Target.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }
+                if query.target != .folders {
+                    Picker("Category", selection: $query.category) {
+                        Text("Any").tag(Category?.none)
+                        ForEach(Category.allCases) { Text($0.title).tag(Category?.some($0)) }
+                    }
+                }
                 Toggle("Match uppercase and lowercase", isOn: $query.caseSensitive)
                 Toggle("Search the whole path", isOn: $query.wholePath)
                 Section {
@@ -345,6 +470,7 @@ struct SearchSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Search") {
+                    if query.target == .folders { query.category = nil }
                     query.minimum = bytes(minimum)
                     query.maximum = bytes(maximum)
                     dismiss()
@@ -352,7 +478,7 @@ struct SearchSheet: View {
                 }.keyboardShortcut(.defaultAction)
             }.padding(20)
         }
-        .frame(width: 460, height: 440)
+        .frame(width: 460, height: 480)
         .onAppear {
             query = session.query
             if session.tree?.isRemote == true { query.owner = "" }

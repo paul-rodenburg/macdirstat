@@ -34,6 +34,7 @@ enum ItemMenu {
         add(String(localized: "Show in Finder"), enabled: live) { session.reveal() }
         add(String(localized: "Open in Terminal"), enabled: live) { session.openTerminal() }
         add(String(localized: "Copy Path"), enabled: !real.isEmpty) { session.copyPaths() }
+        add(String(localized: "What Is This?"), enabled: live && real.count == 1) { session.explain() }
         menu.addItem(.separator())
         if graph || session.pane == .files {
             add(String(localized: "Zoom In"), enabled: !session.selection.isEmpty) { session.zoomIn() }
@@ -49,8 +50,13 @@ enum ItemMenu {
         }
         add(String(localized: "Refresh"), enabled: session.canChange && live) { session.refresh(real) }
         add(String(localized: "Exclude from Scans"), enabled: session.canChange && live) { session.exclude() }
+        let folders = session.protectable.map(\.path), known = ProtectedFolders.list()
+        if !folders.isEmpty {
+            let isProtected = folders.allSatisfy(known.contains)
+            add(isProtected ? String(localized: "Stop Protecting") : String(localized: "Protect Folder")) { session.setProtected(!isProtected) }
+        }
         menu.addItem(.separator())
-        if session.pane == .duplicates {
+        if session.pane == .duplicates, !session.comparesFolders {
             add(String(localized: "Share Storage with Clones…"), enabled: session.canChange) { session.shareDuplicates() }
         }
         add(String(localized: "Move to Trash…"), enabled: !removable.isEmpty) { session.trash() }

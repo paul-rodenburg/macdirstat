@@ -43,7 +43,7 @@ struct StartView: View {
                 section(String(localized: "Disks"), volumes)
                 section(String(localized: "Folders"), folders + added)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Cloud Storage").font(.headline).padding(.leading, 6)
+                    Text("Cloud and Servers").font(.headline).padding(.leading, 6)
                     VStack(spacing: 0) {
                         ForEach(cloud) { item in
                             row(item)
@@ -94,13 +94,13 @@ struct StartView: View {
 
     private func row(_ item: Location) -> some View {
         LocationRow(item: item, chosen: Binding(get: { chosen.contains(item.path) }, set: { if $0 { chosen.insert(item.path) } else { chosen.remove(item.path) } })) {
-            session.scan([item.path])
+            session.reopen([item.path])
         }
     }
 
     private func start() {
         // Keep the order of the list.
-        session.scan((volumes + folders + added + cloud).map(\.path).filter(chosen.contains))
+        session.reopen((volumes + folders + added + cloud).map(\.path).filter(chosen.contains))
     }
 
     private func choose() {
@@ -160,9 +160,8 @@ struct ScanBar: View {
     let session: Session
 
     var body: some View {
-        let _ = session.revision
         let progress = session.progress
-        let fraction = session.tree.flatMap { session.progress($0.root) } ?? 0
+        let fraction = session.scanFraction
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -171,7 +170,7 @@ struct ScanBar: View {
                     Spacer(minLength: 8)
                     Text("\(Format.count(progress.files, "file")) in \(Format.count(progress.folders, "folder"))").foregroundStyle(.secondary).lineLimit(1)
                 }.monospacedDigit()
-                ProgressView(value: fraction).tint(session.paused ? .secondary : .accentColor).animation(.smooth, value: fraction)
+                ProgressView(value: fraction).tint(session.paused ? .secondary : .accentColor).animation(fraction == 1 ? nil : .smooth, value: fraction)
                     .accessibilityLabel("Scan progress")
                 Text(progress.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }

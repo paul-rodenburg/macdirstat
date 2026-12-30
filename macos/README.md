@@ -22,12 +22,18 @@ You can scan without Full Disk Access. macOS may leave out protected folders suc
 
 ## Use
 
-Choose disks or folders in the start window, drop them on the window or the Dock icon, or use **Services → Scan with MacDirStat** in Finder.
+Choose disks or folders in the start window, drop them on the window or the Dock icon, or use **Services → Scan with MacDirStat** in Finder. A disk or folder that you choose again opens without scanning if it is less than 6 hours old and MacDirStat stayed open. **Refresh** reads what changed since then.
 
 - **All Files** shows every folder by size. **Largest Files** and **Search Results** list files from the whole scan. Right-click the column titles to choose columns.
 - Folders, sizes and the graph fill up during a scan. A ring shows how much of a folder is scanned, and its sizes stay gray until it is complete. You can already open folders and files.
 - The graph can be a treemap, sunburst or flame graph. Click an item to select it in the list, and double-click to zoom in. Select a file type to highlight it.
 - **Duplicates** compares full file contents. Choose SHA-256, SHA-384 or SHA-512 in **Settings → General**. **Select Extra Copies** keeps the oldest file of each group. **Share Storage** replaces the copies with APFS clones, so all files stay and use the space once.
+- **Duplicates → Folders** finds whole folders with the same files and subfolders. Folders with items that can’t be read or are only in the cloud are left out.
+- **Free Up Space** suggests files to delete until your goal is reached. **Uninstall Apps**, **Developer Cleanup** and **Old Downloads** search for one kind of file. Old Downloads goes by the last use or the date a file was added. Nothing is deleted until you review the list and confirm.
+- **What Is This?** in the inspector explains known files and folders and whether they are safe to delete. **Categories** shows sizes by kind, such as photos, apps and code.
+- Protected folders in Settings are never deleted, moved or changed. Scans can hide their contents, and their size still counts.
+- Scanning the same location again only reads folders that changed. **Scan Everything Again** reads all of them.
+- **Add Server…** scans a server or storage device over SSH without mounting it. It uses the SSH program of macOS, including your keys and settings in `~/.ssh`.
 - **Permissions** finds items that everyone can change, that run as another user or that have an unexpected owner. **Live Changes** shows files as they change.
 - **Clean Up** moves items to the Trash, deletes them, removes empty folders and runs your own commands from **Settings → Cleanups**. System folders are protected.
 - Deleting runs in the background, one item at a time, with its progress at the bottom of the window. You can stop it, delete more items and keep using the app.

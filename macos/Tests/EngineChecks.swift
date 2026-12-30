@@ -19,11 +19,18 @@ import AppKit
     }
 
     static func main() throws {
+        // ssh starts this program to ask for a password.
+        if let status = SFTPScanner.answerQuestion() { exit(status) }
         if CommandLine.arguments[1] == "--case" { try StressChecks.runCase(Int(CommandLine.arguments[2])!, CommandLine.arguments[3]) }
         if CommandLine.arguments[1] == "--stress" {
             let failed = StressChecks.runAll(CommandLine.arguments[2])
             print(failed == 0 ? "Stress checks passed" : "\(failed) stress checks failed")
             exit(failed == 0 ? 0 : 1)
+        }
+        if CommandLine.arguments[1] == "--features" {
+            try features(CommandLine.arguments[2])
+            print(failures == 0 ? "Feature checks passed" : "\(failures) feature checks failed")
+            exit(failures == 0 ? 0 : 1)
         }
         let work = CommandLine.arguments[1]
         let base = work + "/scan"
@@ -193,9 +200,27 @@ import AppKit
         let suite = "MacDirStat.WelcomeTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        check(WelcomeView.claimFirstLaunch(in: defaults), "first scan window gets the welcome sheet")
-        check(!WelcomeView.claimFirstLaunch(in: defaults), "another scan window skips the welcome sheet")
-        check(!WelcomeView.claimFirstLaunch(in: UserDefaults(suiteName: suite)!), "welcome choice persists")
+        check(Introduction.claim("1.2", in: defaults) == .welcome, "first scan window gets the welcome sheet")
+        check(Introduction.claim("1.2", in: defaults) == nil, "another scan window skips the welcome sheet")
+        check(Introduction.claim("1.2", in: UserDefaults(suiteName: suite)!) == nil, "welcome choice persists")
+        check(Introduction.claim("1.2.1", in: defaults) == nil, "a small update has no introduction")
+
+        func updated(from old: String?, to new: String) -> Introduction? {
+            defaults.set(true, forKey: "hasSeenWelcome")
+            defaults.set(old, forKey: "introducedVersion")
+            let first = Introduction.claim(new, in: defaults)
+            check(Introduction.claim(new, in: defaults) == nil, "an introduction appears once")
+            return first
+        }
+        check(updated(from: nil, to: "1.2") == .news(since: "1.1"), "an update from before 1.2 shows what is new")
+        check(updated(from: nil, to: "1.2.3") == .news(since: "1.1"), "skipping 1.2 itself still shows what is new")
+        check(updated(from: "1.1.3", to: "1.2") == .news(since: "1.1.3"), "a large update shows what is new")
+        check(updated(from: "1.1", to: "2.0") == .news(since: "1.1"), "a skipped large update is shown")
+        check(updated(from: "1.2", to: "1.2.1") == nil && updated(from: "1.2.3", to: "1.2") == nil, "small and earlier versions show nothing")
+        check(defaults.string(forKey: "introducedVersion") == "1.2.3", "going back keeps what was shown")
+        check(News.large(from: "1.2", to: "2.0") && News.large(from: "1.9", to: "1.10") && !News.large(from: "1.1", to: "1.1.1") && !News.large(from: "2.0", to: "1.9"), "large updates")
+        check(News.since("1.1", upTo: "1.1.9").isEmpty && News.since("1.2", upTo: "1.2").isEmpty, "only what this version has")
+        for news in News.all { check(Set(news.features.map(\.id)).count == news.features.count, "features of \(news.version) differ") }
     }
 
     @MainActor static func recentScans() {
@@ -459,7 +484,7 @@ import AppKit
         check(Duplicates.hash(two) == Duplicates.hash(base + "/one.bin"), "a refused replacement changes nothing")
         try FileManager.default.createDirectory(atPath: base + "/e/f/g", withIntermediateDirectories: true)
         try write(base + "/keep/file", 1)
-        check(try Cleanup.removeEmptyFolders(in: base) == 3 && Cleanup.exists(base + "/keep/file"), "only empty folders are removed")
+        check(Cleanup.removeEmptyFolders(in: base) == [base + "/e/f/g", base + "/e/f", base + "/e"] && Cleanup.exists(base + "/keep/file"), "only empty folders are removed, deepest first")
         let odd = base + "/$(touch hacked) '\".txt"
         try write(odd, 10)
         let item = CustomCleanup(title: "Remove", command: "rm -- \"$1\"")

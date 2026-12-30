@@ -76,6 +76,8 @@ struct SettingsItem: Identifiable, Hashable {
         .init(tab: .scanning, title: "Skip hidden items"),
         .init(tab: .scanning, title: "Skip files smaller than"),
         .init(tab: .scanning, title: "Excluded items"),
+        .init(tab: .scanning, title: "Quick rescans", more: ["Only reads the folders that changed since the last scan. For this, the last scans are kept on this Mac."]),
+        .init(tab: .scanning, title: "Protected folders", more: ["Hide their contents in scans", "Add Folder…"]),
         .init(tab: .background, title: "Show free space in the menu bar"),
         .init(tab: .background, title: "Open at login"),
         .init(tab: .background, title: "Warn when a disk is almost full", more: ["Warnings"]),
@@ -186,12 +188,17 @@ struct SettingsView: View {
     @AppStorage("skipHidden") private var skipHidden = false
     @AppStorage("minimumSize") private var minimumSize = 0
     @AppStorage("excluded") private var excluded = ""
+    @AppStorage("instantRescan") private var instantRescan = true
+    @AppStorage("hideProtected") private var hideProtected = false
     @AppStorage("prereleases") private var prereleases = false
     @State private var cleanups = CustomCleanup.load()
+    @State private var protected = ProtectedFolders.list()
     @State private var search = ""
     @State private var scrolled = false
     @State private var notes = false
     @State private var welcome = false
+    @State private var news = false
+    @State private var option = false
     @State private var versions = false
     @State private var finderMenu = FIFinderSyncController.isExtensionEnabled
 
@@ -250,6 +257,7 @@ struct SettingsView: View {
         .frame(minWidth: 700, minHeight: 480)
         .sheet(isPresented: $notes) { ReleaseNotes(updates: updates.notes).modifier(LanguageEnvironment()) }
         .sheet(isPresented: $welcome) { WelcomeView().modifier(LanguageEnvironment()) }
+        .sheet(isPresented: $news) { NewsView().modifier(LanguageEnvironment()) }
         .sheet(isPresented: $versions, onDismiss: { updates.recovery = false }) { VersionBrowser(updates: updates).modifier(LanguageEnvironment()) }
         .onChange(of: updates.recovery, initial: true) { if updates.recovery { versions = true } }
         .onChange(of: cleanups) { CustomCleanup.save(cleanups) }
@@ -282,9 +290,14 @@ struct SettingsView: View {
         case .general:
             Section {
                 LanguagePicker().setting("Language")
-                LabeledContent("Welcome to MacDirStat") {
-                    Button("Show") { welcome = true }
-                }.setting("Welcome to MacDirStat")
+                // With the Option key it shows the introduction of the last large update.
+                LabeledContent {
+                    Button("Show") { if option || NSEvent.modifierFlags.contains(.option) { news = true } else { welcome = true } }
+                } label: {
+                    if option { Text("What’s New in MacDirStat \(News.all.last!.version)") } else { Text("Welcome to MacDirStat") }
+                }
+                .onModifierKeysChanged(mask: .option) { option = $1.contains(.option) }
+                .setting("Welcome to MacDirStat")
             }
             Section("Sizes") {
                 Picker(selection: $logical) {
@@ -374,7 +387,34 @@ struct SettingsView: View {
                     Text("1 MB").tag(1000)
                     Text("10 MB").tag(10_000)
                 }.setting("Skip files smaller than")
+                Toggle(isOn: $instantRescan) {
+                    Text("Quick rescans")
+                    Text("Only reads the folders that changed since the last scan. For this, the last scans are kept on this Mac.")
+                }.setting("Quick rescans").onChange(of: instantRescan) { if !instantRescan { ScanCache.clear() } }
             }
+            Section {
+                ForEach(protected, id: \.self) { path in
+                    HStack {
+                        Image(nsImage: Icons.image(path: path, folder: true)).resizable().frame(width: 18, height: 18)
+                        Text((path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle).help(path)
+                        Spacer()
+                        Button("Remove", systemImage: "minus.circle") { ProtectedFolders.remove([path]); protected = ProtectedFolders.list() }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
+                }
+                Button("Add Folder…") {
+                    let panel = NSOpenPanel()
+                    (panel.canChooseFiles, panel.canChooseDirectories, panel.allowsMultipleSelection) = (false, true, true)
+                    panel.prompt = String(localized: "Protect Folder")
+                    if panel.runModal() == .OK { ProtectedFolders.add(panel.urls.map(\.path)); protected = ProtectedFolders.list() }
+                }.setting("Protected folders")
+                Toggle(isOn: $hideProtected) {
+                    Text("Hide their contents in scans")
+                    Text("The folders still show their size, so the totals of your disk stay right.")
+                }
+            } header: { Text("Protected folders") } footer: {
+                Text("MacDirStat never deletes, moves or changes anything in these folders.").font(.caption).foregroundStyle(.secondary)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in if protected != ProtectedFolders.list() { protected = ProtectedFolders.list() } }
             Section {
                 TextEditor(text: $excluded).font(.body.monospaced()).frame(minHeight: 110).scrollContentBackground(.hidden).setting("Excluded items")
             } header: { Text("Excluded items") } footer: {

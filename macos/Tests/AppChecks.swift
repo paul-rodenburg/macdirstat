@@ -41,12 +41,19 @@ import SwiftUI
         defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
         UserDefaults.standard.register(defaults: Preferences.defaults)
         UserDefaults.standard.set(1, forKey: "duplicateMinimum")
+        // Every scan reads everything here, except in the checks of quick rescans.
+        UserDefaults.standard.set(false, forKey: "instantRescan")
+        ScanCache.folder = URL(fileURLWithPath: work + "/Scans")
         History.folder = URL(fileURLWithPath: work + "/History")
         NSApplication.shared.setActivationPolicy(.prohibited)
+        // Opening a cleanup tool starts its search, which would look through the real home folder.
+        CleanupSearch.finder = { kind, _ in SidebarChecks.madeUp(kind) }
+        Missing.tell = { SidebarChecks.told += $0 }
 
         if CommandLine.arguments.count > 5, CommandLine.arguments[4] == "--sidebar" {
             UserDefaults.standard.register(defaults: ["hasSeenWelcome": true, "duplicateMinimum": 0])
             SidebarChecks.run(base, part: Int(seed), of: Int(CommandLine.arguments[5])!)
+            UserDefaults.standard.removePersistentDomain(forName: domain)
             exit(failures == 0 ? 0 : 1)
         }
 
@@ -85,6 +92,10 @@ import SwiftUI
         var most = 0
         wait("the first deletions") { most = max(most, queue.items.filter { $0.state == .running }.count); return !queue.running && queue.pending.isEmpty }
         check(most == 1 && !Cleanup.exists(base + "/queue first") && !Cleanup.exists(base + "/queue second"), "\(most) deletions at the same time")
+        check(queue.history.map(\.item.name) == ["queue first", "queue second"] && queue.history.allSatisfy { $0.item.folder && $0.item.state == .done }, "one history row per deleted folder after the queue clears")
+        queue.add([.init(path: base + "/queue first", folder: true, size: 1, count: 401)], .delete)
+        wait("a missing item") { !queue.running && queue.pending.isEmpty }
+        check(queue.history.count == 2, "an already missing folder is not recorded again")
 
         // An update shows the notes of every version that was skipped, without Windows releases and drafts.
         func release(_ tag: String, _ build: String?, _ body: String, draft: Bool = false, beta: Bool = false) -> [String: Any] {
@@ -119,6 +130,38 @@ import SwiftUI
         check(first.zoom?.isInside(first.tree!.root) ?? true, "the zoomed folder moves to the new scan")
         check((first.results ?? []).allSatisfy { $0.isInside(first.tree!.root) }, "results of the old scan are gone")
 
+        // A quick rescan keeps the tree and finds the same as a complete one.
+        UserDefaults.standard.set(true, forKey: "instantRescan")
+        first.scan([base], everything: true)
+        wait("a complete scan") { first.phase == .ready && first.activity == nil }
+        if first.tree!.origin != nil {
+            let known = first.tree!
+            write(base + "/7/fresh/new.txt", 12_345)
+            try? FileManager.default.removeItem(atPath: base + "/0/0")
+            pump(1.5)
+            first.rescan()
+            wait("a quick rescan") { first.activity == nil && first.phase == .ready }
+            check(first.tree === known && known.find(base + "/7/fresh/new.txt")?.logical == 12_345 && known.find(base + "/0/0") == nil, "a quick rescan finds what changed")
+            let other = sessions[1]
+            wait("saving the scan") { ScanCache.has([base]) }
+            pump(0.5)
+            other.scan([base])
+            wait("a scan from the saved one") { other.phase == .ready && other.activity == nil }
+            check(other.tree?.root.logical == known.root.logical && other.tree?.root.files == known.root.files, "a saved scan is brought up to date")
+            other.discard()
+        } else { print("this disk keeps no list of changes") }
+        UserDefaults.standard.set(false, forKey: "instantRescan")
+
+        // Protecting a folder keeps its files out of every deletion.
+        ProtectedFolders.add([base + "/7"])
+        first.selection = [first.tree!.find(base + "/7")!, first.tree!.find(base + "/7/fresh/new.txt")!, first.tree!.root]
+        check(first.removable.isEmpty, "protected items can't be chosen for deletion")
+        queue.add([.init(path: base + "/7/fresh/new.txt", folder: false, size: 1, count: 1)], .delete)
+        wait("a refused deletion") { !queue.running && queue.pending.isEmpty }
+        check(Cleanup.exists(base + "/7/fresh/new.txt"), "a protected file stays")
+        queue.clearResults()
+        ProtectedFolders.remove([base + "/7"])
+
         // A graph that takes long to draw is not drawn again for each step of a new size.
         let canvas = GraphCanvas(first), large = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1600, height: 1000), styleMask: [.titled], backing: .buffered, defer: false)
         large.isReleasedWhenClosed = false
@@ -142,7 +185,7 @@ import SwiftUI
         while Date() < end {
             steps += 1
             let session = sessions[number(0..<2)]
-            action = number(0..<30)
+            action = number(0..<33)
             switch action {
             case 0, 1: session.scan([[base], [base + "/1", base + "/2"], [base + "/3"]][number(0..<3)])
             case 2: session.stop()
@@ -169,6 +212,9 @@ import SwiftUI
             case 26: if let item = queue.items.randomElement(using: &random) { queue.remove([item.id]) }
             case 27: session.selectExtraCopies()
             case 28: for _ in 0..<30 { write(path(), number(0..<30_000)) }
+            case 30: session.comparesFolders.toggle()
+            case 31: UserDefaults.standard.set(number(0..<2) == 0, forKey: "instantRescan")
+            case 32: session.scan([base], everything: true)
             case 29 where number(0..<3) > 0: session.selection = [anyNode(session)].compactMap { $0 }; asked += requests(session).count; queue.add(requests(session), .delete)
             default: try? FileManager.default.removeItem(atPath: (path() as NSString).deletingLastPathComponent)
             }
@@ -181,6 +227,7 @@ import SwiftUI
             if failures > 5 { break }
         }
 
+        UserDefaults.standard.set(false, forKey: "instantRescan")
         // Everything comes to rest, and then the lists match the disk.
         for session in sessions where session.paused { session.pause() }
         wait("the queue") { !queue.running && queue.pending.isEmpty }
