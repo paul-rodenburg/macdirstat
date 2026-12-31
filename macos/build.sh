@@ -70,6 +70,23 @@ if [[ ! -x "$sparkle/bin/sign_update" || ! -f "$sparkle/.version" || "$(cat "$sp
     mv "$download/payload" "$sparkle"
 fi
 
+# The certificate of certificate.sh gives every version the same identity, so macOS keeps Full Disk Access after an update.
+keychain=()
+if [[ -n "${MACOS_SIGN_KEYCHAIN:-}" ]]; then keychain=(--keychain "$MACOS_SIGN_KEYCHAIN"); fi
+certificate=""
+if [[ -f certificate.sha1 ]]; then
+    certificate="$(cat certificate.sha1)"
+    [[ "$certificate" =~ ^[0-9A-F]{40}$ ]] || { echo "Invalid certificate.sha1." >&2; exit 1; }
+    if ! security find-identity ${MACOS_SIGN_KEYCHAIN:+"$MACOS_SIGN_KEYCHAIN"} | grep -q "$certificate"; then
+        if "$release" && [[ -z "${MACOS_SIGN_IDENTITY:-}" ]]; then
+            echo "The signing certificate $certificate is not in your Keychain. Open its backup (.p12) to add it." >&2
+            echo "Another certificate would make every user give Full Disk Access again." >&2
+            exit 1
+        fi
+        certificate=""
+    fi
+fi
+
 if "$release"; then
     tag="${tag:-$version}"
     [[ "$tag" =~ ^[A-Za-z0-9._-]+$ ]] || usage
@@ -163,6 +180,10 @@ done
 
 sign() {
     if "$release" && [[ -n "$identity" ]]; then codesign --force --timestamp --options runtime --sign "$identity" "$@"
+    else sign_local "$@"; fi
+}
+sign_local() {
+    if [[ -n "$certificate" ]]; then codesign --force ${keychain[@]+"${keychain[@]}"} --sign "$certificate" "$@"
     else codesign --force --sign - "$@"; fi
 }
 notarize() {
@@ -179,9 +200,9 @@ if [[ "$mode" != --release ]]; then
     for name in Widget Finder; do
         extension="$local_app/Contents/PlugIns/$name.appex"
         "$plist" -c "Set :CFBundleIdentifier $local_id.$(echo "$name" | tr '[:upper:]' '[:lower:]')" "$extension/Contents/Info.plist"
-        codesign --force --sign - --entitlements "Extensions/$name.entitlements" "$extension"
+        sign_local --entitlements "Extensions/$name.entitlements" "$extension"
     done
-    codesign --force --sign - "$local_app"
+    sign_local "$local_app"
     codesign --verify --deep --strict "$local_app"
     output="$workspace/$app_name"
     rm -rf "$output"
@@ -197,6 +218,9 @@ if "$release"; then
     for name in Widget Finder; do sign --entitlements "Extensions/$name.entitlements" "$contents/PlugIns/$name.appex"; done
     sign --entitlements MacDirStat.entitlements "$app"
     codesign --verify --deep --strict "$app"
+    if [[ -z "$identity" && -n "$certificate" ]]; then
+        codesign --verify -R="identifier \"com.paul-rodenburg.macdirstat\" and certificate leaf = H\"$certificate\"" "$app" || { echo "The app does not have the identity of the certificate." >&2; exit 1; }
+    fi
     if [[ -n "$identity" ]]; then
         ditto -c -k --keepParent "$app" "$staging/notarize.zip"
         notarize "$staging/notarize.zip"
@@ -219,5 +243,6 @@ if "$release"; then
     mkdir -p "$output"
     mv "$image" "$artifacts/appcast.xml" "$output/"
     printf 'Attach these files to the GitHub release %s:\n%s\n%s\n' "$tag" "$output/$(basename "$image")" "$output/appcast.xml"
+    [[ -n "$identity$certificate" ]] || echo "Without a certificate, users give Full Disk Access again after this update. Run ./certificate.sh once to prevent that."
     [[ -n "$identity" ]] || echo "Without a Developer ID, users approve the first launch in System Settings > Privacy & Security."
 fi

@@ -21,7 +21,7 @@ sources=()
 for file in Sources/*.swift; do [[ "$file" == Sources/Application.swift ]] || sources+=("$file"); done
 
 xcrun swiftc "${flags[@]}" \
-    Sources/{Model,MTP,SplitSizing,Scanner,TreemapLayout,Graph,Analysis,Reports,Cleanup,Localization,Deletion,History,Recents,Leftovers,Reclaim,Cloud,Disks,Rescan,CleanupFinders,Explanations,SFTP,DiskAccess,WelcomeView,VersionInstaller,FreshInstall}.swift \
+    Sources/{Model,MTP,SplitSizing,Scanner,TreemapLayout,Graph,Analysis,Reports,Cleanup,Localization,Deletion,History,Recents,Leftovers,Reclaim,Cloud,Disks,Rescan,CleanupFinders,Explanations,SFTP,DiskAccess,WelcomeView,VersionInstaller,FreshInstall,FinderTags,SimilarPhotos}.swift \
     Tests/EngineChecks.swift Tests/FeatureChecks.swift Tests/StressChecks.swift -o "$tmp/EngineChecks" &
 engine=$!
 xcrun swiftc "${flags[@]}" -F .build/sparkle -framework Sparkle -Xlinker -rpath -Xlinker "$PWD/.build/sparkle" -module-name AppChecks -parse-as-library \
@@ -45,7 +45,7 @@ for ((part = 0; part < parts; part++)); do
     mkdir "$tmp/sidebar$part"
     ln "$tmp/AppChecks" "$tmp/AppChecks-sidebar$part"
     { "$tmp/AppChecks-sidebar$part" "$tmp/sidebar$part" "$part" 0 --sidebar "$parts" >"$tmp/sidebar$part.txt" 2>&1 && echo "Sidebar checks $((part + 1)) of $parts passed"; } ||
-        { echo "Sidebar checks $((part + 1)) of $parts failed"; grep -E "^(FAILED|ok)|terminating" "$tmp/sidebar$part.txt" | head -n 20; false; } &
+        { echo "Sidebar checks $((part + 1)) of $parts failed"; grep -E "^(FAILED|ok)|terminating|Sanitizer|^ +#[0-9] | is located | bytes? (from|after|before)" "$tmp/sidebar$part.txt" | head -n 40; false; } &
     checks+=($!)
 done
 failed=0

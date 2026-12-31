@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 // Checks protected folders, undo, quick rescans, the clean up tools, duplicate folders, categories and servers with temporary files.
 extension EngineChecks {
@@ -32,6 +33,9 @@ extension EngineChecks {
         try installers(work)
         explanations()
         try searches()
+        try stopping(work)
+        try finderTags(work)
+        try similarPhotos(work)
         try servers(work)
     }
 
@@ -320,6 +324,113 @@ extension EngineChecks {
             again.remove(item.id)
             check(SavedSearches(defaults: defaults).items.isEmpty, "saved searches can be removed")
         }
+    }
+
+    // The history has a row for everything that is gone, also when the deletion was stopped at the very end.
+    static func stopping(_ work: String) throws {
+        var early = 0, late = 0
+        for round in 0..<60 {
+            let path = work + "/stopping/\(round)"
+            for index in 0..<40 { try write(path + "/f\(index)", 10) }
+            let job = DeletionJob(path, .delete, .init(path))
+            DispatchQueue.global().async { while job.removed < round * 41 / 59, !job.isCancelled { usleep(1) }; job.cancel() }
+            let outcome = job.run(), gone = !Cleanup.exists(path)
+            check(job.didRemove == gone, "round \(round): \(outcome), removed \(job.removed), \(job.didRemove ? "" : "not ")recorded")
+            if gone { late += 1 } else { early += 1 }
+        }
+        check(early > 0 && late > 0, "stopped \(early) times before the end and \(late) times too late")
+    }
+
+    static func finderTags(_ work: String) throws {
+        let base = work + "/tags"
+        for name in ["red.txt", "both.txt", "own.txt", "none.txt", "folder/in.txt"] { try write(base + "/" + name, 100) }
+        for (text, name, color) in [("Red\n6", "Red", 6), ("Work", "Work", 0), ("Work\n4\n0", "Work", 4), ("a\n9", "a", 0), ("b\nx", "b", 0)] { check(FinderTags.parse(text) == .init(name: name, color: color), "\(text) is a tag") }
+        check(FinderTags.parse("") == nil && FinderTags.parse("\n6") == nil, "a tag has a name")
+        try FinderTags.write(["Red"], base + "/red.txt")
+        try FinderTags.write(["Red", "Näme 日本"], base + "/both.txt")
+        try FinderTags.change("Own", true, base + "/own.txt")
+        try FinderTags.change("Own", true, base + "/own.txt")
+        try FinderTags.write(["Own"], base + "/folder")
+        check(FinderTags.read(base + "/both.txt").map(\.name) == ["Red", "Näme 日本"] && FinderTags.read(base + "/own.txt").map(\.name) == ["Own"], "tags are stored once")
+        check(FinderTags.read(base + "/none.txt").isEmpty && FinderTags.read(base + "/missing").isEmpty, "no tags")
+        let known = try URL(fileURLWithPath: base + "/both.txt").resourceValues(forKeys: [.tagNamesKey]).tagNames
+        check(known == ["Red", "Näme 日本"], "Finder sees the same tags: \(String(describing: known))")
+        check(!FinderTags.favorites.isEmpty && FinderTags.favorites.allSatisfy { (0...7).contains($0.color) }, "the tags of Finder")
+        // A damaged list of tags.
+        check(setxattr(base + "/none.txt", "com.apple.metadata:_kMDItemUserTags", "bplist00 nonsense", 17, 0, 0) == 0 && FinderTags.read(base + "/none.txt").isEmpty, "damaged tags are ignored")
+        let tree = scan(base)
+        func found(_ query: SearchQuery) throws -> [String] { try query.run(in: tree.root, logical: false, tree: tree, progress: TaskProgress()).map(\.name).sorted() }
+        check(try found(SearchQuery(tag: "Red")) == ["both.txt", "red.txt"], "files with a tag")
+        check(try found(SearchQuery(target: .files, tag: "")) == ["both.txt", "own.txt", "red.txt"], "files with any tag")
+        check(try found(SearchQuery(tag: "Own")) == ["folder", "own.txt"] && found(SearchQuery(text: "own", tag: "Own")) == ["own.txt"], "a tag together with a name")
+        check(try found(SearchQuery(tag: "Blue")).isEmpty, "a tag that nothing has")
+        try FinderTags.change("Red", false, base + "/both.txt")
+        try FinderTags.change("Red", false, base + "/red.txt")
+        check(FinderTags.read(base + "/both.txt").map(\.name) == ["Näme 日本"] && FinderTags.read(base + "/red.txt").isEmpty, "tags can be removed")
+        // Searches that were saved by an earlier version don't have a tag.
+        let old = Data(#"{"text":"a","mode":"\#(SearchQuery.Mode.allCases[0].rawValue)","target":"\#(SearchQuery.Target.allCases[0].rawValue)","caseSensitive":false,"wholePath":false,"minimum":0,"maximum":0,"owner":""}"#.utf8)
+        do { check(try JSONDecoder().decode(SearchQuery.self, from: old).tag == nil, "an old search has no tag") } catch { check(false, "an old search still opens: \(error)") }
+        let query = SearchQuery(tag: "Red")
+        check(try JSONDecoder().decode(SearchQuery.self, from: JSONEncoder().encode(query)) == query, "a tag is saved")
+    }
+
+    // Draws something like a photo: a sky, ground and things in it. The same number always gives the same picture.
+    static func picture(_ seed: Int, _ width: Int, _ height: Int, shift: Double = 0, light: Double = 0) -> CGImage {
+        var state = UInt64(seed + 1) &* 0x9E3779B97F4A7C15
+        func next() -> Double { state = state &* 6364136223846793005 &+ 1442695040888963407; return Double(state >> 40) / Double(1 << 24) }
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.scaleBy(x: Double(width), y: Double(height))
+        func color() -> CGColor { CGColor(srgbRed: min(1, next() + light), green: min(1, next() + light), blue: min(1, next() + light), alpha: 1) }
+        let sky = CGGradient(colorsSpace: nil, colors: [color(), color()] as CFArray, locations: nil)!
+        context.drawLinearGradient(sky, start: .zero, end: CGPoint(x: next(), y: 1), options: [.drawsAfterEndLocation, .drawsBeforeStartLocation])
+        context.translateBy(x: shift, y: 0)
+        for index in 0..<14 {
+            context.setFillColor(color())
+            let frame = CGRect(x: next() * 1.1 - 0.1, y: next() * 1.1 - 0.1, width: 0.08 + next() * 0.4, height: 0.08 + next() * 0.4)
+            if (index + seed) % 3 == 0 { context.fill([frame]) } else if (index + seed) % 3 == 1 { context.fillEllipse(in: frame) } else {
+                context.move(to: frame.origin)
+                context.addLine(to: CGPoint(x: frame.maxX, y: frame.minY))
+                context.addLine(to: CGPoint(x: frame.midX, y: frame.maxY))
+                context.fillPath()
+            }
+        }
+        return context.makeImage()!
+    }
+
+    static func similarPhotos(_ work: String) throws {
+        let base = work + "/photos"
+        func save(_ image: CGImage, _ name: String, _ type: String = "public.jpeg", quality: Double = 0.9) throws {
+            let url = URL(fileURLWithPath: base + "/" + name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard let target = CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil) else { return check(false, "an image can be made") }
+            CGImageDestinationAddImage(target, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            check(CGImageDestinationFinalize(target), "\(name) is written")
+        }
+        for seed in 0..<12 { try save(picture(seed, 1200, 900), "single/\(seed).jpg") }
+        try save(picture(0, 600, 450), "copies/small.jpg", quality: 0.6)
+        try save(picture(0, 1200, 900), "copies/other type.png", "public.png")
+        try save(picture(1, 1200, 900, shift: 0.01), "burst/1.jpg")
+        try save(picture(1, 1200, 900, shift: 0.02), "burst/2.jpg")
+        try save(picture(2, 1200, 900, light: 0.08), "edited/lighter.heic", "public.heic")
+        // Left out: inside a photo library or an app, hidden, too small, damaged and not an image.
+        for place in ["Photos.photoslibrary/originals", "Some.app/Contents/Resources", ".hidden"] { try save(picture(3, 1200, 900), place + "/copy.jpg") }
+        for index in 0..<3 { try save(picture(4, 120, 90), "icons/\(index).png", "public.png") }
+        try write(base + "/broken/a.jpg", 5000)
+        try write(base + "/broken/b.jpg", 5000)
+        try Data().write(to: URL(fileURLWithPath: base + "/broken/empty.jpg"))
+        let tree = scan(base), progress = TaskProgress(), groups = SimilarPhotos.find(in: tree.root, minimum: 1, progress: progress)
+        let names = groups.map { $0.files.map { $0.path.dropping(base + "/") } }
+        check(Set(names.map(Set.init)) == [["single/0.jpg", "copies/small.jpg", "copies/other type.png"], ["single/1.jpg", "burst/1.jpg", "burst/2.jpg"], ["single/2.jpg", "edited/lighter.heic"]], "similar photos: \(names)")
+        check(names.first { $0.contains("copies/small.jpg") }?.last == "copies/small.jpg", "the largest photo is first")
+        check(groups.allSatisfy { $0.size == $0.files[0].logical }, "a group has the size of its best photo")
+        check(SimilarPhotos.find(in: tree.root, minimum: 1, progress: TaskProgress()).map { $0.files.map(\.path) } == groups.map { $0.files.map(\.path) }, "the same groups every time")
+        check(SimilarPhotos.find(in: tree.root, minimum: 1 << 30, progress: TaskProgress()).isEmpty, "the smallest size counts")
+        let stopped = TaskProgress()
+        stopped.cancel()
+        check(SimilarPhotos.find(in: tree.root, minimum: 1, progress: stopped).isEmpty, "the search can stop")
+        try FileManager.default.removeItem(atPath: base + "/copies")
+        check(SimilarPhotos.find(in: tree.root, minimum: 1, progress: TaskProgress()).count == 2, "photos that are gone are left out")
+        check(!SimilarPhotos.isSimilar(cosine: 0.7, 0, 0) && SimilarPhotos.isSimilar(cosine: 0.97, 0, .max) && !SimilarPhotos.isSimilar(cosine: 0.3, 0xFFFF, 0xFFFF), "plain images need more to be similar")
     }
 
     // Starts the SSH server of macOS for a moment. Only this Mac can reach it, and only with a key that is made here.

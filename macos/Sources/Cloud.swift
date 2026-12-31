@@ -453,7 +453,7 @@ final class CloudTree {
     init(name: String, base: String, _ options: ScanOptions) {
         self.options = options
         self.base = base
-        let root = Node(name, .volume)
+        let root = Node.make(name, .volume)
         root.flags = .root
         tree = FileTree(root: root)
         folders[base] = root
@@ -477,7 +477,7 @@ final class CloudTree {
                 if skipped.contains(path) { return nil }
                 guard depth < FileTree.deepest else { incomplete(); return nil }
                 guard let name = accepted(String(decoding: key.utf8[start..<slash], as: UTF8.self), in: node) else { skipped.insert(path); return nil }
-                let folder = Node(name, .folder)
+                let folder = Node.make(name, .folder)
                 folder.parent = node
                 node.children.append(folder)
                 folders[path] = folder
@@ -506,7 +506,7 @@ final class CloudTree {
         }
         let bytes = entry.key.utf8, cut = bytes.lastIndex(of: UInt8(ascii: "/")).map(bytes.index(after:)) ?? bytes.startIndex
         guard entry.size >= options.minimumSize, let parent = folder(String(decoding: bytes[..<cut], as: UTF8.self)), let name = accepted(String(decoding: bytes[cut...], as: UTF8.self), in: parent) else { return }
-        let node = Node(name, .file)
+        let node = Node.make(name, .file)
         node.parent = parent
         (node.physical, node.logical, node.modified) = (entry.size, entry.size, entry.modified)
         let suffix = Node.fileExtension(name)

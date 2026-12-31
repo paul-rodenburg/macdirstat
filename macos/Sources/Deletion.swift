@@ -29,6 +29,13 @@ final class DeletionJob: @unchecked Sendable {
     // Already missing items also finish with .done, but don't belong in deletion history.
     private(set) var didRemove = false
 
+    // Returns where the item is now. Replaced in tests, which never use the real Trash.
+    nonisolated(unsafe) static var moveToTrash: (String) throws -> String? = { path in
+        var place: NSURL?
+        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &place)
+        return place?.path
+    }
+
     init(_ path: String, _ mode: Mode, _ identity: Identity?) {
         self.path = path
         self.mode = mode
@@ -48,10 +55,9 @@ final class DeletionJob: @unchecked Sendable {
         if isCancelled { return .stopped }
         if mode == .trash {
             do {
-                var place: NSURL?
-                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: &place)
+                let place = try Self.moveToTrash(path)
                 didRemove = true
-                moved = place?.path.flatMap { Trashed(path: path, trash: $0) }
+                moved = place.flatMap { Trashed(path: path, trash: $0) }
                 return .done
             } catch CocoaError.fileWriteNoPermission where path.hasPrefix("/Applications/") && path.hasSuffix(".app") {
                 // Apps from the App Store belong to macOS. Finder asks for a password and then moves them.
@@ -89,7 +95,8 @@ final class DeletionJob: @unchecked Sendable {
         let result = removefile(path, state, removefile_flags_t(REMOVEFILE_RECURSIVE))
         let code = errno
         guard Cleanup.exists(path) else {
-            didRemove = result == 0 && removed > 0
+            // Stopping during the last file still removes everything.
+            didRemove = removed > 0
             return .done
         }
         if isCancelled { return .stopped }

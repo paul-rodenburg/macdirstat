@@ -325,6 +325,9 @@ import SwiftUI
             AppChecks.check(it.session.tool == .history && queue.history.count == before + 5, "history is available between scans")
             it.close()
         }),
+        ("the history of deletions", deletionHistory),
+        ("the command palette", commandPalette),
+        ("Finder tags and similar photos", tagsAndPhotos),
         ("a hidden sidebar", { files in
             let it = SidebarChecks(whole: true)
             @MainActor func show(_ value: Bool) {
@@ -498,7 +501,13 @@ import SwiftUI
         it.session.tool = .goal; AppChecks.pump(0.1)
         drop([url("/one"), url("/two")], "two folders on a tool")
         AppChecks.check(paths == [files + "/one", files + "/two"] && it.session.tool == nil, "both are scanned and shown: \(paths ?? [])")
-        it.session.close(); drop([url("/one/a")], "a file"); AppChecks.check(it.session.isBlank && it.session.error != nil, "a file gives a message"); it.session.error = nil
+        it.session.close()
+        // The message itself needs a window on the screen, so only its text counts here.
+        if let view = area() { _ = view.performDragOperation(Drag(it.window, [url("/one/a")])) }
+        // Without a screen it can disappear again right away.
+        var message: String?
+        for _ in 0..<200 where message == nil { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.002)); message = it.session.error }
+        AppChecks.check(it.session.isBlank && message != nil, "a file gives a message"); it.session.error = nil
     }
 
     private static func reopening(_ files: String) {
@@ -740,7 +749,8 @@ import SwiftUI
                     AppChecks.check(items.allSatisfy { $0.date < ago(months) && $0.date == (byAdded ? $0.added : $0.used) }, "\(mode): each visible date is old enough")
                     AppChecks.check(Set(items.map(\.section)) == [0, 1], "\(mode): installers and other files follow the same time")
                 }
-                for section in [nil] + kind.sections.indices.map(Optional.some) { for large in [false, true] { for unused in [false, true] { for text in ["", "item 1"] {
+                for number in -1..<kind.sections.count { for large in [false, true] { for unused in [false, true] { for text in ["", "item 1"] {
+                    let section = number < 0 ? nil : number
                     let filter = CleanupFilter(section: section, text: text, large: large, unused: unused), shown = Set(filter.apply(items).map(\.id))
                     let expected = items.filter { item in
                         if let section, item.section != section { return false }
@@ -780,11 +790,11 @@ import SwiftUI
         it.session.selection = it.session.duplicates![0].files
         set(100_000, "duplicateMinimum"); AppChecks.check(it.session.selection.isEmpty, "hidden files aren't selected")
         set(100, "duplicateMinimum"); AppChecks.wait("comparing smaller files") { it.session.duplicates?.count == 2 }; it.rest()
-        set(0, "duplicateMinimum"); AppChecks.pump(0.6); it.rest()
+        set(0, "duplicateMinimum"); AppChecks.pump(1.5); it.rest()
         let steps = Set(it.session.duplicates!.map(\.hash)), count = it.session.duplicates!.count
         it.session.findDuplicates(); it.rest()
         AppChecks.check(count == it.session.duplicates!.count && steps == Set(it.session.duplicates!.map(\.hash)), "small steps find the same as one search")
-        it.session.comparesFolders = true; settings.set(1000, forKey: "duplicateMinimum")
+        it.session.compared = .folders; settings.set(1000, forKey: "duplicateMinimum")
         it.session.findDuplicates(); it.rest(); AppChecks.check(it.session.duplicateFolders?.count == 1, "duplicate folders: \(it.session.duplicateFolders?.count ?? -1)")
         set(10_000, "duplicateMinimum"); AppChecks.check(it.session.duplicateFolders?.isEmpty == true, "large folders only")
         set(1000, "duplicateMinimum"); AppChecks.check(it.session.duplicateFolders?.count == 1, "the folders return")
@@ -802,7 +812,7 @@ import SwiftUI
             AppChecks.check(Set(it.session.unused!.map(\.name)) == Set(expected) && it.session.unused!.allSatisfy { $0.physical >= Int64(size) * 1_000_000 }, "unused for \(months) months over \(size) MB")
         } }
         for folders in [false, true] {
-            it.session.comparesFolders = folders; settings.set(0, forKey: "duplicateMinimum"); it.session.findDuplicates(); it.rest()
+            it.session.compared = folders ? .folders : .files; settings.set(0, forKey: "duplicateMinimum"); it.session.findDuplicates(); it.rest()
             let all = (folders ? it.session.duplicateFolders : it.session.duplicates)!
             for size in Steps.duplicates {
                 set(size, "duplicateMinimum")
@@ -874,6 +884,208 @@ import SwiftUI
     }
 
     // Runs one of several parts, so they can run at the same time.
+    static func deletionHistory(_ files: String) {
+        let it = SidebarChecks(whole: true), other = SidebarChecks(), queue = DeletionQueue.shared, start = queue.history.count
+        let trash = files + " trash", usual = DeletionJob.moveToTrash
+        try? FileManager.default.createDirectory(atPath: trash, withIntermediateDirectories: true)
+        DeletionJob.moveToTrash = { path in
+            let place = trash + "/" + UUID().uuidString
+            try FileManager.default.moveItem(atPath: path, toPath: place)
+            return place
+        }
+        defer { DeletionJob.moveToTrash = usual }
+        @MainActor func delete(_ name: String, _ mode: DeletionJob.Mode, folder: Bool = false, count: Int = 1) {
+            queue.add([.init(path: "\(files)/history/\(name)", folder: folder, size: 10, count: count)], mode)
+            AppChecks.wait("deleting \(name)") { !queue.running && queue.pending.isEmpty }
+        }
+        var new: ArraySlice<DeletionQueue.Record> { queue.history.dropFirst(start) }
+        AppChecks.write(files + "/history/keep", 1)
+
+        // The same path twice is two deletions, and only the right one is put back.
+        for _ in 0..<2 { AppChecks.write(files + "/history/twice", 10); delete("twice", .trash) }
+        it.click(history); it.look("two deletions"); other.look("another window")
+        AppChecks.check(new.map(\.item.name) == ["twice", "twice"] && !Cleanup.exists(files + "/history/twice"), "the same path has two rows")
+        queue.putBack(); AppChecks.wait("putting back") { !queue.restoring }
+        AppChecks.check(new.map(\.restored) == [false, true] && Cleanup.exists(files + "/history/twice"), "only the last one is restored: \(new.map(\.restored))")
+        it.look("restored")
+        queue.putBack(); AppChecks.wait("putting back over a new file") { !queue.restoring }
+        AppChecks.check(new.map(\.restored) == [false, true], "a file that can't return isn't marked as restored")
+        it.session.error = nil
+
+        // A folder with something inside that can't be deleted.
+        for name in ["a", "b", "locked/c"] { AppChecks.write(files + "/history/part/\(name)", 10) }
+        chmod(files + "/history/part/locked", 0o500)
+        delete("part", .delete, folder: true, count: 5)
+        AppChecks.check(new.last?.part == 2 && Cleanup.exists(files + "/history/part/locked/c"), "a partly deleted folder is in the history: \(String(describing: new.last?.part))")
+        if case .failed? = new.last?.item.state {} else { AppChecks.check(false, "with its problem") }
+        it.look("partly deleted"); queue.clearResults()
+        // Nothing is gone, so there is nothing to remember.
+        let rows = queue.history.count
+        chmod(files + "/history/part", 0o500); delete("part", .delete, folder: true, count: 3); delete("missing", .delete)
+        AppChecks.check(queue.history.count == rows, "failures without a deletion aren't in the history")
+        chmod(files + "/history/part", 0o700); chmod(files + "/history/part/locked", 0o700); queue.clearResults()
+        delete("part", .delete, folder: true, count: 3)
+        AppChecks.check(new.last?.part == nil && new.last?.item.state == .done, "the rest is deleted later")
+
+        queue.recordEmptyFolders(["\(files)/history/Émpty"])
+        AppChecks.check(queue.records("").first?.item.name == "Émpty" && queue.records("").map(\.id) == queue.history.map(\.id).reversed(), "the newest is first")
+        AppChecks.check(queue.records("history/emp").map(\.item.name) == ["Émpty"] && queue.records("no such thing").isEmpty, "the history can be searched")
+        AppChecks.check(Set(queue.history.map(\.id)).count == queue.history.count, "every row has its own number")
+        it.look("many rows"); other.look("another window again")
+        it.close(); other.close()
+    }
+
+    static func tagsAndPhotos(_ files: String) {
+        let it = SidebarChecks(whole: true), settings = UserDefaults.standard, base = files + "/tagged"
+        defer { for key in ["photoMinimum", "duplicateMinimum"] { settings.removeObject(forKey: key) } }
+        // The same drawing in two sizes, and another one.
+        func draw(_ name: String, _ side: Int, _ seed: Int) {
+            let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            context.scaleBy(x: Double(side) / 100, y: Double(side) / 100)
+            for index in 0..<40 {
+                let value = (index + 3) * (seed * 7919 + 104_729)
+                context.setFillColor(CGColor(srgbRed: Double(value % 11) / 10, green: Double(value % 7) / 6, blue: Double(value % 5) / 4, alpha: 1))
+                context.fillEllipse(in: CGRect(x: value % 83, y: value % 89, width: 10 + value % 37, height: 10 + value % 41))
+            }
+            try? NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: base + "/" + name))
+        }
+        AppChecks.write(base + "/a.txt", 10); AppChecks.write(base + "/b.txt", 10)
+        draw("large.png", 900, 1); draw("small.png", 300, 1); draw("other.png", 900, 2)
+        it.scan([files]); it.look("a scan")
+        let nodes = ["a", "b"].map { it.session.tree!.find(base + "/\($0).txt")! }
+
+        // The menu shows which tags the selection has, and changes them.
+        @MainActor func tag(_ title: String) -> NSMenuItem? {
+            let menu = NSMenu()
+            ItemMenu.fill(menu, it.session)
+            return menu.items.compactMap(\.submenu).first { $0.title == "Finder Tags" }?.items.first { $0.title == title }
+        }
+        @MainActor func press(_ item: NSMenuItem?) {
+            guard let item, let menu = item.menu else { return AppChecks.check(false, "no such tag in the menu") }
+            let before = TagCache.shared.revision
+            menu.performActionForItem(at: menu.index(of: item))
+            AppChecks.wait("a tag") { TagCache.shared.revision != before }
+        }
+        let name = FinderTags.favorites[0].name
+        it.session.selection = [nodes[0]]; AppChecks.check(tag(name)?.state == .off, "no tag yet")
+        press(tag(name)); AppChecks.check(tag(name)?.state == .on && FinderTags.read(nodes[0].path).map(\.name) == [name], "a tag is set")
+        it.session.selection = nodes; AppChecks.check(tag(name)?.state == .mixed, "one of two has the tag")
+        press(tag(name)); AppChecks.check(tag(name)?.state == .on && FinderTags.read(nodes[1].path).map(\.name) == [name], "now both have it")
+        it.session.setTag("Mine", true); AppChecks.wait("a new tag") { FinderTags.read(nodes[1].path).count == 2 }; AppChecks.pump(0.1)
+        press(tag("Mine")); AppChecks.check(FinderTags.read(nodes[0].path).map(\.name) == [name], "a tag of your own is in the menu")
+        it.session.search(SearchQuery(tag: name)); it.rest(); it.look("a search for a tag")
+        AppChecks.check(it.session.results?.map(\.name).sorted() == ["a.txt", "b.txt"], "files with this tag")
+        it.session.pane = .files; it.session.selection = nodes; press(tag(name))
+        AppChecks.check(nodes.allSatisfy { FinderTags.read($0.path).isEmpty }, "the tag is gone from both")
+
+        it.session.compared = .photos; it.click(Pane.duplicates.rawValue); it.look("before looking for photos")
+        settings.set(0, forKey: "photoMinimum"); settings.set(100_000, forKey: "duplicateMinimum")
+        it.session.findDuplicates(); it.rest(); it.look("similar photos")
+        AppChecks.check(it.session.similarPhotos?.map { $0.files.map(\.name) } == [["large.png", "small.png"]], "similar photos: \(it.session.similarPhotos?.map { $0.files.map(\.name) } ?? [])")
+        it.session.selectExtraCopies(); AppChecks.check(it.session.selection.map(\.name) == ["small.png"], "the largest photo isn't selected")
+        settings.set(100_000, forKey: "photoMinimum"); it.session.optionsChanged()
+        AppChecks.check(it.session.similarPhotos?.isEmpty == true && it.session.selection.isEmpty, "small photos can be left out")
+        settings.set(0, forKey: "photoMinimum"); it.session.optionsChanged(); AppChecks.check(it.session.similarPhotos?.count == 1 && it.session.activity == nil, "and they return")
+        // A photo that is gone from the disk leaves the group, and a group of one isn't a group.
+        try? FileManager.default.removeItem(atPath: base + "/small.png"); it.session.refresh([it.session.tree!.find(base)!]); it.rest()
+        AppChecks.check(it.session.similarPhotos?.isEmpty != false, "a deleted photo leaves its group")
+        it.close()
+    }
+
+    static func commandPalette(_ files: String) {
+        let it = SidebarChecks(whole: true)
+        @MainActor func names(_ text: String) -> [String] {
+            var found = [(node: Node, rank: Int)](), done = false
+            Task { await PaletteSearch.files(text, in: it.session, slice: .microseconds(50)) { found = $0 }; done = true }
+            AppChecks.wait("looking for \(text)") { done }
+            return found.map(\.node.name)
+        }
+        it.session.showsPalette = true; it.look("open before a scan")
+        AppChecks.check(names("a").isEmpty, "no files without a scan")
+        it.session.showsPalette = false; it.look("closed again")
+        for (path, size) in [("Déjà Vu/my notes.txt", 9000), ("deja.txt", 50_000), ("x/notes deja", 100), ("日本/写真.jpg", 100)] { AppChecks.write(files + "/palette/" + path, size) }
+        it.scan([files])
+        AppChecks.check(names("deja") == ["deja.txt", "Déjà Vu", "notes deja"], "names with accents, the best ones first: \(names("deja"))")
+        AppChecks.check(names("NOTES my") == ["my notes.txt"] && names("写真") == ["写真.jpg"] && names("no such file").isEmpty && names("  ").isEmpty, "all words count")
+        AppChecks.check(PaletteSearch.words(" Één  Twee ") == ["een", "twee"] && PaletteSearch.rank("Old Downloads", ["down"]) == 1 && PaletteSearch.rank("Old Downloads", ["load"]) == 2 && PaletteSearch.rank("Old", ["down"]) == nil, "ranks")
+
+        // The commands of a menu, as it is at that moment.
+        final class Target: NSObject { var runs = [String](); @objc func run(_ item: NSMenuItem) { runs.append(item.title) } }
+        let target = Target(), main = NSMenu(), menu = NSMenu(title: "Tools"), more = NSMenu(title: "More")
+        for menu in [main, menu, more] { menu.autoenablesItems = false }
+        main.addItem(withTitle: "App", action: nil, keyEquivalent: "").submenu = NSMenu(title: "App")
+        main.addItem(withTitle: "Tools", action: nil, keyEquivalent: "").submenu = menu
+        for (title, key, on) in [("Paint", "p", true), ("Off", "", false)] { let item = menu.addItem(withTitle: title, action: #selector(Target.run), keyEquivalent: key); item.target = target; item.isEnabled = on }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "More", action: nil, keyEquivalent: "").submenu = more
+        let deep = more.addItem(withTitle: "Deep", action: #selector(Target.run), keyEquivalent: "D"); deep.target = target
+        deep.keyEquivalentModifierMask = [.command, .option]
+        let commands = PaletteSearch.commands(in: main)
+        AppChecks.check(commands.map(\.title) == ["Paint", "Deep"] && commands.map(\.keys) == ["⌘P", "⌥⇧⌘D"], "commands \(commands.map { $0.title + $0.keys })")
+        commands.last?.run(); commands.first?.run()
+        menu.items[0].isEnabled = false; commands.first?.run()
+        more.removeAllItems(); commands.last?.run()
+        AppChecks.check(target.runs == ["Deep", "Paint"], "commands run only while they are possible: \(target.runs)")
+
+        var opened = 0
+        @MainActor func find(_ text: String) -> [PaletteSearch.Item] {
+            let words = PaletteSearch.words(text), nodes = (it.session.tree?.find(files + "/palette/deja.txt")).map { [($0, PaletteSearch.rank($0.name, words) ?? 9)] } ?? []
+            return PaletteSearch.find(text, commands: commands, files: text == "deja" ? nodes : [], in: it.session) { opened += 1 }
+        }
+        AppChecks.check(find("tools deep").map(\.title) == ["Deep"] && find("duplicate hash").contains { $0.kind == .setting }, "commands by menu, and settings")
+        AppChecks.check(Set(find("").map(\.id)).count == find("").count && find("").contains { $0.title == "Paint" }, "everything without a text")
+        find("duplicate hash").first { $0.kind == .setting }?.run()
+        AppChecks.check(opened == 1 && SettingsNavigation.shared.tab == .general, "a setting opens its page")
+        // Every edge follows the mouse and the other ones stay, between the smallest and the largest size and inside the window.
+        let large = CGSize(width: 1600, height: 1200), middle = CGRect(x: 500, y: 100, width: 620, height: 400)
+        @MainActor func resize(_ edge: PaletteEdge, _ x: CGFloat, _ y: CGFloat) -> CGRect { PalettePlace.resize(middle, edge, by: CGSize(width: x, height: y), in: large) }
+        AppChecks.check(resize(.right, 40, 90) == CGRect(x: 500, y: 100, width: 660, height: 400) && resize(.left, 40, 90) == CGRect(x: 540, y: 100, width: 580, height: 400) && resize(.bottom, 40, 90) == CGRect(x: 500, y: 100, width: 620, height: 490)
+            && resize(.bottomLeft, -40, -50) == CGRect(x: 460, y: 100, width: 660, height: 350) && resize(.bottomRight, 40, 50) == CGRect(x: 500, y: 100, width: 660, height: 450), "each edge of the palette")
+        AppChecks.check(PalettePlace.standard.frame(in: large).origin == CGPoint(x: 490, y: 70) && PalettePlace.inside(middle.offsetBy(dx: 30, dy: 20), large).origin == CGPoint(x: 530, y: 120), "the palette starts in the middle and moves")
+        for window in [large, CGSize(width: 760, height: 560), CGSize(width: 420, height: 300), .zero] { for far in [-9999.0, 0, 9999] {
+            let room = CGRect(x: 12, y: 12, width: max(0, window.width - 24), height: max(0, window.height - 24))
+            let places = [0, 5000].map { PalettePlace(width: $0, height: $0, x: far, top: far).frame(in: window) }, start = PalettePlace.standard.frame(in: window)
+            for frame in places + [PalettePlace.inside(start.offsetBy(dx: far, dy: far), window)] + PaletteEdge.allCases.flatMap({ edge in [start, places[0]].map { PalettePlace.resize($0, edge, by: CGSize(width: far, height: far), in: window) } }) {
+                let small = window.width < 444
+                AppChecks.check(small || room.insetBy(dx: -0.01, dy: -0.01).contains(frame) && frame.width >= 419.9 && frame.width <= 1000.1 && frame.height >= 239.9 && frame.height <= 900.1, "palette \(frame) in \(window)")
+            }
+            for frame in places { AppChecks.check(frame.width >= 0 && frame.height >= 0 && frame.width <= room.width && frame.height <= room.height, "palette \(frame) fits in \(window)") }
+        } }
+        let settings = ["paletteWidth", "paletteHeight", "paletteX", "paletteTop"]
+        for values in [[420.0, 240, 0, 70], [5000, 5000, 5000, 5000], [-5, -5, -5000, -5000], [620, 0, 100, 5000]] {
+            for (key, value) in zip(settings, values) { UserDefaults.standard.set(value, forKey: key) }
+            it.session.showsPalette = true; it.look("palette at \(values)"); it.session.showsPalette = false
+        }
+        for key in settings { UserDefaults.standard.removeObject(forKey: key) }
+        // The top row tells a drag from a click, and leaves the text itself to the text field.
+        var moves = [CGSize](), ends = 0, clicks = 0
+        let grip = PaletteGrip.Grip(frame: NSRect(x: 10, y: 0, width: 400, height: 40)), around = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 40))
+        around.addSubview(grip)
+        @MainActor func use(_ text: String, fromRight: Bool = false) { grip.grip = PaletteGrip(text: text, fromRight: fromRight, moved: { moves.append($0) }, ended: { ends += 1 }, clicked: { clicks += 1 }) }
+        @MainActor func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent { NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)! }
+        use("")
+        grip.mouseDown(with: mouse(.leftMouseDown, 50, 20)); grip.mouseDragged(with: mouse(.leftMouseDragged, 51, 20)); grip.mouseUp(with: mouse(.leftMouseUp, 51, 20))
+        AppChecks.check(clicks == 1 && moves.isEmpty && ends == 0, "a click on the top row")
+        grip.mouseDown(with: mouse(.leftMouseDown, 50, 20)); grip.mouseDragged(with: mouse(.leftMouseDragged, 80, 5)); grip.mouseDragged(with: mouse(.leftMouseDragged, 51, 20)); grip.mouseUp(with: mouse(.leftMouseUp, 51, 20))
+        AppChecks.check(clicks == 1 && moves == [CGSize(width: 30, height: 15), CGSize(width: 1, height: 0)] && ends == 1, "a drag of the top row: \(moves)")
+        AppChecks.check(grip.hitTest(NSPoint(x: 15, y: 20)) === grip && grip.hitTest(NSPoint(x: 5, y: 20)) == nil, "an empty field moves everywhere")
+        use("hello"); AppChecks.check(grip.hitTest(NSPoint(x: 15, y: 20)) == nil && grip.hitTest(NSPoint(x: 300, y: 20)) === grip, "text can be selected")
+        use("hello", fromRight: true); AppChecks.check(grip.hitTest(NSPoint(x: 15, y: 20)) === grip && grip.hitTest(NSPoint(x: 400, y: 20)) == nil, "text from right to left can be selected")
+        it.session.showsPalette = true; it.look("open after a scan")
+        find("history").first { $0.kind == .page }?.run(); it.look("history from the palette")
+        AppChecks.check(it.session.tool == .history, "a page opens")
+        find("deja").first { $0.kind == .file }?.run(); it.look("a file from the palette")
+        AppChecks.check(it.session.selection.map(\.name) == ["deja.txt"] && it.session.pane == .files && it.session.tool == nil, "a file is selected")
+        // The scan changes while the palette is looking through it.
+        var last = [String](), done = false
+        Task { await PaletteSearch.files("deja", in: it.session, slice: .microseconds(1)) { last = $0.map(\.node.name) }; done = true }
+        it.session.recompute()
+        AppChecks.wait("a search during a change") { done }
+        AppChecks.check(last == ["deja.txt", "Déjà Vu", "notes deja"], "a search starts again: \(last)")
+        it.session.showsPalette = false; it.look("closed")
+        it.close()
+    }
+
     static func run(_ work: String, part: Int, of parts: Int) {
         let only = ProcessInfo.processInfo.environment["ONLY"]
         for (index, item) in cases.enumerated() where index % parts == part && (only == nil || item.0.contains(only!)) {

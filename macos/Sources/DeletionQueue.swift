@@ -41,6 +41,8 @@ final class DeletionQueue {
         let item: Item
         let date = Date()
         var restored = false
+        // The files and folders that were deleted before the deletion of a folder stopped or failed.
+        var part: Int?
         var id: Int { item.id }
     }
 
@@ -94,6 +96,11 @@ final class DeletionQueue {
         // Moving to the Trash is one step, so only a longer list has progress to show.
         guard let current, total > 0, current.mode == .delete || total > 1 else { return nil }
         return min(1, Double(finished + min(removed, current.steps)) / Double(total))
+    }
+
+    // The newest first.
+    func records(_ search: String) -> [Record] {
+        (search.isEmpty ? history : history.filter { $0.item.path.localizedStandardContains(search) }).reversed()
     }
 
     // MARK: Lookup
@@ -290,6 +297,7 @@ final class DeletionQueue {
             case .stopped: items[index].state = .stopped
             case .failed(let message): items[index].state = .failed(message); unseen += 1
             }
+            if outcome != .done, item.mode == .delete, job.removed > 0 { history.append(Record(item: items[index], part: job.removed)) }
         }
         if item.mode == .emptyTrash, outcome == .done { batches = []; offered = nil }
         if !items.contains(where: { $0.batch == item.batch && $0.state == .waiting }), let list = moved.removeValue(forKey: item.batch) { offer(Batch(list), undoManagers[item.batch]) }
@@ -515,9 +523,9 @@ struct DeletionHistoryView: View {
             StartPage(icon: "clock", title: String(localized: "No deletions yet"),
                       text: String(localized: "Files and folders you delete in MacDirStat appear here until you quit the app."))
         } else {
-            let records = search.isEmpty ? queue.history : queue.history.filter { $0.item.path.localizedStandardContains(search) }
-            List(records.reversed()) { record in
-                DeletionRow(item: record.item, date: record.date, restored: record.restored)
+            let records = queue.records(search)
+            List(records) { record in
+                DeletionRow(item: record.item, date: record.date, restored: record.restored, part: record.part)
                     .help(record.item.path)
                     .contextMenu {
                         Button("Copy Path") {
@@ -537,6 +545,7 @@ struct DeletionRow: View {
     let item: DeletionQueue.Item
     var date: Date?
     var restored = false
+    var part: Int?
     private var queue: DeletionQueue { .shared }
 
     var body: some View {
@@ -553,8 +562,13 @@ struct DeletionRow: View {
                 }
             }
             Spacer(minLength: 8)
-            if item.size > 0 { Text(Format.size(item.size)).monospacedDigit().foregroundStyle(.secondary) }
-            switch item.state {
+            if item.size > 0, part == nil { Text(Format.size(item.size)).monospacedDigit().foregroundStyle(.secondary) }
+            if let part {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Label("Partly deleted", systemImage: "circle.lefthalf.filled").foregroundStyle(.orange).help(String(localized: "\(part.formatted()) of \(max(part, item.count).formatted()) items"))
+                    if let date { Text(date, format: .dateTime.day().month().hour().minute().second()).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                }
+            } else { switch item.state {
             case .review, .waiting: Button("Remove from Queue", systemImage: "xmark.circle.fill") { queue.remove([item.id]) }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Remove from Queue")
             case .running: EmptyView()
             case .done:
@@ -570,7 +584,7 @@ struct DeletionRow: View {
                 }
             case .stopped: Label("Stopped", systemImage: "stop.circle").foregroundStyle(.secondary)
             case .failed: Label("Failed", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            }
+            } }
         }.padding(.vertical, 3).tag(item.id)
     }
 }

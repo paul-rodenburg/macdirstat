@@ -1,7 +1,10 @@
 import Darwin
 import Foundation
 
-enum Kind: UInt8 { case file, folder, volume, computer, free, unknown }
+enum Kind: UInt8 {
+    case file, folder, volume, computer, free, unknown
+    var isLeaf: Bool { self == .file || self == .free || self == .unknown }
+}
 
 struct Flags: OptionSet {
     let rawValue: UInt16
@@ -40,30 +43,88 @@ extension String {
     var pathParts: [String] { utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) } }
 }
 
-// One file or folder. A scan can hold millions of these, so paths are derived from the parents.
-final class Node {
-    let name: String
-    // Safe because FileTree keeps removed branches until the whole scan is closed.
-    unowned(unsafe) var parent: Node?
-    var children: [Node] = []
-    var physical: Int64 = 0
-    var logical: Int64 = 0
-    var modified: Int64 = 0
-    var files: Int32 = 0
-    var folders: Int32 = 0
-    // The file type. For a folder this identifies the folder itself, to notice when another one takes its place.
-    var type: Int32 = 0
-    var owner: UInt32 = 0
-    var mode: UInt16 = 0
-    var flags: Flags = []
-    let kind: Kind
-
-    init(_ name: String, _ kind: Kind) {
-        self.name = name
-        self.kind = kind
+// One file or folder. A scan can hold millions of these, so every byte counts. Paths are derived from the parents. After the fields of the
+// object come the bytes of the name, because a separate string would take another piece of memory for each long name.
+// Folders also have their contents there. Most items are files, which don’t reserve anything for that.
+final class Node: ManagedBuffer<Node.Fields, UInt8> {
+    struct Fields {
+        // Safe because FileTree keeps removed branches until the whole scan is closed.
+        unowned(unsafe) var parent: Node?
+        var physical: Int64 = 0
+        var logical: Int64 = 0
+        // The date takes five bytes, which is enough for 17,000 years.
+        var seconds: UInt32 = 0
+        var type: Int32 = 0
+        var owner: UInt32 = 0
+        let length: UInt32
+        var mode: UInt16 = 0
+        var flags: Flags = []
+        var ages: Int8 = 0
+        let kind: Kind
     }
 
-    var isLeaf: Bool { kind == .file || kind == .free || kind == .unknown }
+    private struct Contents {
+        var children: [Node] = []
+        var files: Int32 = 0
+        var folders: Int32 = 0
+    }
+
+    static func make(_ name: String, _ kind: Kind) -> Node {
+        var name = name
+        return name.withUTF8 { bytes in
+            // The contents start at a multiple of eight bytes.
+            let room = kind.isLeaf ? 0 : MemoryLayout<Contents>.size + MemoryLayout<Contents>.alignment - 1
+            let node = unsafeDowncast(Node.create(minimumCapacity: room + bytes.count) { _ in Fields(length: UInt32(bytes.count), kind: kind) }, to: Node.self)
+            if !kind.isLeaf { node.contents.initialize(to: Contents()) }
+            if let start = bytes.baseAddress { node.letters.initialize(from: start, count: bytes.count) }
+            return node
+        }
+    }
+
+    deinit { if !isLeaf { contents.deinitialize(count: 1) } }
+
+    // Only folders have this.
+    private var contents: UnsafeMutablePointer<Contents> {
+        withUnsafeMutablePointerToElements { UnsafeMutableRawPointer($0).alignedUp(for: Contents.self).assumingMemoryBound(to: Contents.self) }
+    }
+    private var letters: UnsafeMutablePointer<UInt8> {
+        isLeaf ? withUnsafeMutablePointerToElements { $0 } : UnsafeMutableRawPointer(contents + 1).assumingMemoryBound(to: UInt8.self)
+    }
+
+    var name: String { withName { String(decoding: $0, as: UTF8.self) } }
+    // The bytes of the name, without making a string of them.
+    func withName<T>(_ body: (UnsafeBufferPointer<UInt8>) -> T) -> T {
+        withExtendedLifetime(self) { body(UnsafeBufferPointer(start: letters, count: Int(header.length))) }
+    }
+
+    var parent: Node? { get { header.parent } set { header.parent = newValue } }
+    // Files have no contents, so they ignore changes of these three.
+    var children: [Node] {
+        get { isLeaf ? [] : contents.pointee.children }
+        _modify {
+            if isLeaf { var none = [Node](); yield &none } else { yield &contents.pointee.children }
+        }
+    }
+    var files: Int32 { get { isLeaf ? 0 : contents.pointee.files } set { if !isLeaf { contents.pointee.files = newValue } } }
+    var folders: Int32 { get { isLeaf ? 0 : contents.pointee.folders } set { if !isLeaf { contents.pointee.folders = newValue } } }
+    var physical: Int64 { get { header.physical } set { header.physical = newValue } }
+    var logical: Int64 { get { header.logical } set { header.logical = newValue } }
+    // Only damaged files have dates that don’t fit.
+    var modified: Int64 {
+        get { Int64(header.ages) << 32 | Int64(header.seconds) }
+        set {
+            let value = min(max(newValue, -1 << 39), 1 << 39 - 1)
+            (header.seconds, header.ages) = (UInt32(truncatingIfNeeded: value), Int8(value >> 32))
+        }
+    }
+    // The file type. For a folder this identifies the folder itself, to notice when another one takes its place.
+    var type: Int32 { get { header.type } set { header.type = newValue } }
+    var owner: UInt32 { get { header.owner } set { header.owner = newValue } }
+    var mode: UInt16 { get { header.mode } set { header.mode = newValue } }
+    var flags: Flags { get { header.flags } _modify { yield &header.flags } }
+    var kind: Kind { header.kind }
+
+    var isLeaf: Bool { kind.isLeaf }
     var isReal: Bool { kind == .file || kind == .folder || kind == .volume }
     var items: Int { Int(files) + Int(folders) }
     func size(_ logical: Bool) -> Int64 { logical ? self.logical : physical }
@@ -337,42 +398,14 @@ final class FileTree {
         }
     }
 
-    private func total(_ node: Node, _ stats: UnsafeMutableBufferPointer<TypeStat>, _ seen: inout [Int32: Set<UInt64>], _ counter: inout BlockCounter, _ place: Category.Place, counts: Bool) {
-        let counts = counts && !node.flags.contains(.sealed)
-        if node.kind == .volume {
-            node.children.removeAll { $0.kind == .free || $0.kind == .unknown }
-        }
-        var physical: Int64 = 0, size: Int64 = 0
-        var files: Int32 = 0, folders: Int32 = 0
-        for child in contents(node) {
-            if child.isLeaf {
-                if child.flags.contains(.hardlink), let link = links[ObjectIdentifier(child)] {
-                    let first = seen[link.device, default: []].insert(link.inode).inserted
-                    child.physical = first ? link.physical : 0
-                    if first { child.flags.remove(.sharedLink) } else { child.flags.insert(.sharedLink) }
-                }
-                if !blocks.isEmpty, !child.flags.contains(.sharedLink), let map = blocks[ObjectIdentifier(child)] {
-                    let shared = min(map.physical, counter.add(map))
-                    child.physical = map.physical - shared
-                    if shared > 0 { child.flags.insert(.sharedBlocks) } else { child.flags.remove(.sharedBlocks) }
-                }
-                files += 1
-                if counts {
-                    stats[Int(child.type)].count(child)
-                    count(child, place)
-                }
-            } else {
-                total(child, stats, &seen, &counter, place.inside(child), counts: counts)
-                files += child.files
-                folders += child.folders + 1
-            }
-            if child.flags.contains(.unreadable) { unreadable += 1 }
-            physical = physical.adding(child.physical)
-            size = size.adding(child.logical)
-        }
+    @inline(never)
+    private func removeSpace(_ node: Node) { node.children.removeAll { $0.kind == .free || $0.kind == .unknown } }
+
+    @inline(never)
+    private func addSpace(_ node: Node, _ physical: inout Int64, _ size: inout Int64) {
         if let space = spaces[ObjectIdentifier(node)] {
             func add(_ kind: Kind, _ bytes: Int64) {
-                let item = Node(kind == .free ? "<Free Space>" : "<Unknown>", kind)
+                let item = Node.make(kind == .free ? "<Free Space>" : "<Unknown>", kind)
                 item.parent = node
                 item.physical = bytes
                 item.logical = bytes
@@ -384,6 +417,46 @@ final class FileTree {
             if showUnknown, hidden > 0 { add(.unknown, hidden) }
             if showFree, space.free > 0 { add(.free, space.free) }
         }
+    }
+
+    // Apart from the function that calls itself for every folder. That one needs little room, so it can also go deep on a thread with a small stack.
+    @inline(never)
+    private func leaf(_ child: Node, _ stats: UnsafeMutableBufferPointer<TypeStat>, _ seen: inout [Int32: Set<UInt64>], _ counter: inout BlockCounter, _ place: Category.Place, counts: Bool) {
+        if child.flags.contains(.hardlink), let link = links[ObjectIdentifier(child)] {
+            let first = seen[link.device, default: []].insert(link.inode).inserted
+            child.physical = first ? link.physical : 0
+            if first { child.flags.remove(.sharedLink) } else { child.flags.insert(.sharedLink) }
+        }
+        if !blocks.isEmpty, !child.flags.contains(.sharedLink), let map = blocks[ObjectIdentifier(child)] {
+            let shared = min(map.physical, counter.add(map))
+            child.physical = map.physical - shared
+            if shared > 0 { child.flags.insert(.sharedBlocks) } else { child.flags.remove(.sharedBlocks) }
+        }
+        if counts {
+            stats[Int(child.type)].count(child)
+            count(child, place)
+        }
+    }
+
+    private func total(_ node: Node, _ stats: UnsafeMutableBufferPointer<TypeStat>, _ seen: inout [Int32: Set<UInt64>], _ counter: inout BlockCounter, _ place: Category.Place, counts: Bool) {
+        let counts = counts && !node.flags.contains(.sealed)
+        if node.kind == .volume { removeSpace(node) }
+        var physical: Int64 = 0, size: Int64 = 0
+        var files: Int32 = 0, folders: Int32 = 0
+        for child in contents(node) {
+            if child.isLeaf {
+                leaf(child, stats, &seen, &counter, place, counts: counts)
+                files += 1
+            } else {
+                total(child, stats, &seen, &counter, place.inside(child), counts: counts)
+                files += child.files
+                folders += child.folders + 1
+            }
+            if child.flags.contains(.unreadable) { unreadable += 1 }
+            physical = physical.adding(child.physical)
+            size = size.adding(child.logical)
+        }
+        if spaces[ObjectIdentifier(node)] != nil { addSpace(node, &physical, &size) }
         node.physical = physical
         node.logical = size
         node.files = files
@@ -524,7 +597,7 @@ final class FileTree {
             }
         }
         for contents in [scan.root.children] + scan.sealed.values { for node in contents { node.visit { if $0.isLeaf { $0.type = map[Int($0.type)] } } } }
-        let fresh = old.flags.contains(.root) ? scan.root : Node(old.name, old.kind)
+        let fresh = old.flags.contains(.root) ? scan.root : Node.make(old.name, old.kind)
         if fresh !== scan.root {
             fresh.children = scan.root.children
             for child in fresh.children { child.parent = fresh }
@@ -561,7 +634,7 @@ final class FileTree {
             var node = start
             var found = true
             for part in parts.dropFirst(prefix.count) {
-                guard let next = node.children.first(where: { $0.name == part }) else { found = false; break }
+                guard let next = node.child(part) else { found = false; break }
                 node = next
             }
             if found { return node }
@@ -587,6 +660,11 @@ final class FileTree {
 }
 
 extension Node {
+    // The same bytes nearly always, and otherwise the same characters.
+    func child(_ name: String) -> Node? {
+        children.first { $0.withName { $0.elementsEqual(name.utf8) } } ?? (name.utf8.allSatisfy { $0 < 128 } ? nil : children.first { $0.name == name })
+    }
+
     // Parents come before their children.
     func visit(_ body: (Node) -> Void) {
         body(self)
@@ -674,14 +752,15 @@ enum Category: Int, CaseIterable, Codable, Identifiable {
             self = place
         }
 
+        @inline(never)
         func inside(_ folder: Node) -> Place {
             guard self == .usual else { return self }
             if folder.flags.contains(.root) {
                 if folder.name.hasPrefix("/System/") && !folder.name.hasPrefix("/System/Volumes/Data") || folder.name.hasPrefix("/usr/") { return .system }
                 return folder.name.contains(".app/") || folder.name.hasSuffix(".app") ? .app : .usual
             }
-            if let parent = folder.parent, parent.name == "/", Self.folders.contains(folder.name) { return .system }
-            return folder.name.utf8.contains(UInt8(ascii: ".")) && Self.endings.contains(where: folder.name.hasSuffix) ? .app : .usual
+            if let parent = folder.parent, parent.withName({ $0.count == 1 && $0[0] == UInt8(ascii: "/") }), Self.folders.contains(folder.name) { return .system }
+            return folder.withName { $0.contains(UInt8(ascii: ".")) } && Self.endings.contains(where: folder.name.hasSuffix) ? .app : .usual
         }
     }
 }

@@ -46,7 +46,21 @@ enum ItemMenu {
         }
         menu.addItem(.separator())
         if live, real.count == 1, let node = real.first, !node.isLeaf {
+            add(String(localized: "Scan in New Tab")) { Router.shared.openTab([node.path]) }
             add(String(localized: "Scan in New Window")) { Router.shared.scan([node.path], newWindow: true) }
+        }
+        let taggable = session.tree?.isLocal == true ? session.editable : []
+        if !taggable.isEmpty {
+            let child = submenu(String(localized: "Finder Tags")), read = taggable.prefix(200).map { FinderTags.read($0.path) }
+            let used = Set(read.joined()).subtracting(FinderTags.favorites).sorted { $0.name < $1.name }
+            for tag in FinderTags.favorites + used {
+                let count = read.count { $0.contains { $0.name == tag.name } }
+                add(tag.name, to: child) { session.setTag(tag.name, count < read.count) }
+                child.items.last?.image = FinderTags.image(tag)
+                child.items.last?.state = count == 0 ? .off : count == read.count ? .on : .mixed
+            }
+            child.addItem(.separator())
+            add(String(localized: "New Tag…"), to: child) { if let name = SavedSearches.askName("", title: String(localized: "Name of the tag")) { session.setTag(name, true) } }
         }
         add(String(localized: "Refresh"), enabled: session.canChange && live) { session.refresh(real) }
         add(String(localized: "Exclude from Scans"), enabled: session.canChange && live) { session.exclude() }
@@ -56,7 +70,7 @@ enum ItemMenu {
             add(isProtected ? String(localized: "Stop Protecting") : String(localized: "Protect Folder")) { session.setProtected(!isProtected) }
         }
         menu.addItem(.separator())
-        if session.pane == .duplicates, !session.comparesFolders {
+        if session.pane == .duplicates, session.compared == .files {
             add(String(localized: "Share Storage with Clones…"), enabled: session.canChange) { session.shareDuplicates() }
         }
         add(String(localized: "Move to Trash…"), enabled: !removable.isEmpty) { session.trash() }

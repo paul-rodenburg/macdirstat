@@ -1,5 +1,25 @@
 # MacDirStat versions
 
+## 1.3
+
+### New
+
+- Command Palette: press ⌘K to go to any command, setting, scan, folder or file. Drag its top row to move it, or an edge to resize it
+- Tabs: press ⌘T to keep several scans in one window, or choose Scan in New Tab for a folder
+- Duplicates can also find photos that look nearly the same, such as bursts, edited versions and other sizes
+- See Finder tags in the lists, change them from the menu of an item and search for them
+
+### Improved
+
+- Large scans use about a fifth less memory
+- More scans stay open for when you choose them again
+- History also shows folders that were only partly deleted
+- Full Disk Access stays on after future updates. After this update, turn it on one last time
+
+### Fixed
+
+- A folder was missing from History when you stopped its deletion at the last moment
+
 ## 1.2
 
 ### New

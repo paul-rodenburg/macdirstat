@@ -154,7 +154,7 @@ final class Scanner: @unchecked Sendable {
     func start(logical: Bool) -> FileTree {
         self.logical = logical
         let roots = targets.map { path -> Node in
-            let node = Node(path, Volumes.space(path) == nil ? .folder : .volume)
+            let node = Node.make(path, Volumes.space(path) == nil ? .folder : .volume)
             node.flags = .root
             var info = stat()
             if stat(path, &info) == 0 {
@@ -170,7 +170,7 @@ final class Scanner: @unchecked Sendable {
 
         let root: Node
         if roots.count == 1 { root = roots[0] } else {
-            root = Node("", .computer)
+            root = Node.make("", .computer)
             root.children = roots
             for node in roots { node.parent = root }
         }
@@ -238,6 +238,8 @@ final class Scanner: @unchecked Sendable {
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16)
         defer { buffer.deallocate() }
         var types = [String: Int32]()
+        // Each thread fills the same list again and again. Growing a new one for every folder would leave gaps in the memory between the items.
+        var list = [Node]()
         while true {
             condition.lock()
             while !stopped && (paused || (jobs.isEmpty && active > 0)) { condition.wait() }
@@ -249,14 +251,15 @@ final class Scanner: @unchecked Sendable {
             active += 1
             state.path = job.path
             condition.unlock()
-            read(job, buffer, size, &types)
+            read(job, buffer, size, &types, &list)
         }
     }
 
-    private func read(_ job: Job, _ buffer: UnsafeMutableRawPointer, _ size: Int, _ types: inout [String: Int32]) {
+    private func read(_ job: Job, _ buffer: UnsafeMutableRawPointer, _ size: Int, _ types: inout [String: Int32], _ list: inout [Node]) {
         let node = job.node
         let prefix = job.path == "/" ? "/" : job.path + "/"
-        var children = [Node](), next = [Job](), found = [(ObjectIdentifier, HardLink)](), maps = [(ObjectIdentifier, BlockMap)]()
+        list.removeAll(keepingCapacity: true)
+        var next = [Job](), found = [(ObjectIdentifier, HardLink)](), maps = [(ObjectIdentifier, BlockMap)]()
         var bytes: Int64 = 0, lengths: Int64 = 0
         var files = 0, unreadable = 0
         var kept = Set<ObjectIdentifier>()
@@ -316,7 +319,7 @@ final class Scanner: @unchecked Sendable {
                     let hidden = name.utf8.first == UInt8(ascii: ".") || status & UInt32(UF_HIDDEN) != 0
                     if options.skipHidden && hidden || options.isExcluded(name, path) { continue }
                     let folder = object == VDIR.rawValue
-                    let child = Node(name, folder ? .folder : .file)
+                    let child = Node.make(name, folder ? .folder : .file)
                     child.parent = node
                     child.modified = Int64(modified.tv_sec)
                     child.owner = owner
@@ -362,11 +365,13 @@ final class Scanner: @unchecked Sendable {
                         bytes += child.physical
                         lengths += child.logical
                     }
-                    children.append(child)
+                    list.append(child)
                 }
             }
         }
-        Node.sort(&children, logical)
+        Node.sort(&list, logical)
+        // Exactly as large as needed, because this one stays in memory.
+        let children = list.withUnsafeBufferPointer { Array($0) }
         let contents = FolderContents(node: node, children: children, reading: next.map(\.node), sealed: job.sealed, kept: kept, flags: flags, files: files, physical: bytes, logical: lengths)
 
         condition.withLock {

@@ -13,6 +13,8 @@ final class Router {
     private var sessions: [Session] = []
     var openWindow: ((ScanRequest) -> Void)?
     private var pending: [URL] = []
+    // The next window that opens becomes a tab of this one.
+    private weak var host: NSWindow?
 
     var hasScans: Bool { sessions.contains { $0.phase == .ready && $0.tree?.isLocal == true } }
 
@@ -44,6 +46,18 @@ final class Router {
         }
     }
 
+    // Every tab is a scan of its own, in the tab bar of macOS.
+    func openTab(_ paths: [String] = []) {
+        host = front?.window
+        openWindow?(ScanRequest(paths: paths))
+    }
+
+    func join(_ window: NSWindow) {
+        guard let host, host !== window, host.isVisible, !host.styleMask.contains(.utilityWindow) else { return }
+        self.host = nil
+        host.addTabbedWindow(window, ordered: .above)
+    }
+
     func openPending(in session: Session) {
         guard !pending.isEmpty else { return }
         let urls = pending
@@ -63,8 +77,10 @@ final class Router {
             return
         }
         let folders = files.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }.map(\.path)
-        if !folders.isEmpty { scan(folders, newWindow: target == nil ? !session.isBlank : !session.canReplace, in: session) }
-        else if let report = files.first, ["csv", "json"].contains(report.pathExtension.lowercased()) {
+        if !folders.isEmpty {
+            // A window that is busy gets a new tab.
+            if target != nil, !session.canReplace { openTab(folders) } else { scan(folders, newWindow: target == nil && !session.isBlank, in: session) }
+        } else if let report = files.first, ["csv", "json"].contains(report.pathExtension.lowercased()) {
             if session.isBlank { session.openReport(report) } else { session.error = String(localized: "Choose New Scan first, then open the report.") }
         } else { session.error = String(localized: "Drop a folder, a disk or a saved scan report.") }
     }
@@ -202,6 +218,8 @@ struct AppCommands: Commands {
             Button("Settings…") { openWindow(id: "settings") }.keyboardShortcut(",")
         }
         CommandGroup(after: .newItem) {
+            Button("New Tab") { Router.shared.openTab() }.keyboardShortcut("t")
+            Divider()
             Button("Scan MTP Device…") { session?.sheet = .device }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
             Button("Scan Server…") { session?.connection = nil; session?.sheet = .cloud }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
             Button("Scan Folder…") { chooseFolder() }.keyboardShortcut("o").disabled(session == nil || session?.phase == .scanning)
@@ -222,6 +240,8 @@ struct AppCommands: Commands {
             Button("Search…") { session?.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .option]).disabled(session?.idle != true)
         }
         CommandGroup(before: .sidebar) {
+            Button("Command Palette…") { session?.showsPalette.toggle() }.keyboardShortcut("k").disabled(session == nil || session?.sheet != nil)
+            Divider()
             Picker("Show", selection: Binding(get: { session?.pane ?? .files }, set: { session?.pane = $0 })) {
                 ForEach(Array(Pane.allCases.enumerated()), id: \.element) { index, pane in
                     Text(LocalizedStringKey(pane.rawValue)).tag(pane).keyboardShortcut(KeyEquivalent(Character(String(index + 1))))

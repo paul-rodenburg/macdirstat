@@ -151,7 +151,7 @@ enum Rescan {
 // Keeps the last scan of a few locations, so a later scan can start from it. Only this user can read the files.
 enum ScanCache {
     static let limit = 3
-    private static let version: UInt32 = 1
+    private static let version: UInt32 = 2
     private static let lock = NSLock()
     // Tests use a folder of their own.
     static var folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -188,7 +188,13 @@ enum ScanCache {
 
     private struct Output {
         var bytes = [UInt8]()
-        mutating func add<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) } }
+        // Most numbers are small, so each one takes as many bytes as it needs. The lowest bit is the sign.
+        mutating func add<T: FixedWidthInteger>(_ value: T) {
+            let wide = Int64(truncatingIfNeeded: value)
+            var rest = UInt64(bitPattern: wide << 1 ^ wide >> 63)
+            while rest > 127 { bytes.append(UInt8(truncatingIfNeeded: rest) | 128); rest >>= 7 }
+            bytes.append(UInt8(rest))
+        }
         mutating func add(_ data: some Collection<UInt8>) { add(UInt32(data.count)); bytes.append(contentsOf: data) }
     }
 
@@ -200,13 +206,13 @@ enum ScanCache {
         guard disks.allSatisfy({ mounts[$0] != nil }),
               let header = try? JSONEncoder().encode(Header(paths: tree.roots.map(\.name), origin: origin, extensions: tree.extensions, disks: mounts.filter { disks.contains($0.key) }, scanned: tree.scanned)) else { return nil }
         var output = Output()
-        output.bytes.reserveCapacity(tree.root.items * 90 + header.count)
+        output.bytes.reserveCapacity(tree.root.items * 45 + header.count)
         output.add(version)
         output.add(header)
         func add(_ node: Node) {
             let items = tree.contents(node).filter(\.isReal), id = ObjectIdentifier(node)
             let link = node.flags.contains(.hardlink) ? tree.links[id] : nil, map = tree.blocks[id]
-            output.add(node.name.utf8)
+            node.withName { output.add($0) }
             output.add(node.kind.rawValue)
             output.add(node.flags.rawValue)
             output.add(node.physical)
@@ -251,9 +257,22 @@ enum ScanCache {
         data.withUnsafeBytes { bytes -> FileTree? in
             var position = 0, failed = false
             func take<T: FixedWidthInteger>(_ type: T.Type) -> T {
-                guard position + MemoryLayout<T>.size <= bytes.count else { failed = true; return 0 }
-                defer { position += MemoryLayout<T>.size }
-                return T(littleEndian: bytes.loadUnaligned(fromByteOffset: position, as: T.self))
+                var rest: UInt64 = 0, shift: UInt64 = 0
+                while position < bytes.count, shift < 64 {
+                    let byte = bytes[position]
+                    position += 1
+                    rest |= UInt64(byte & 127) << shift
+                    shift += 7
+                    guard byte > 127 else {
+                        // A number that doesn't fit only exists in a damaged file. Numbers with 64 bits always fit.
+                        let wide = Int64(bitPattern: rest >> 1) ^ -Int64(rest & 1)
+                        if T.bitWidth == 64 { return T(truncatingIfNeeded: wide) }
+                        guard let value = T(exactly: wide) else { failed = true; return 0 }
+                        return value
+                    }
+                }
+                failed = true
+                return 0
             }
             func block() -> UnsafeRawBufferPointer {
                 let count = Int(take(UInt32.self))
@@ -272,7 +291,7 @@ enum ScanCache {
             func read(_ depth: Int) -> Node? {
                 let name = String(decoding: block(), as: UTF8.self)
                 guard !failed, depth < FileTree.deepest, let kind = Kind(rawValue: take(UInt8.self)), [.file, .folder, .volume, .computer].contains(kind) else { return nil }
-                let node = Node(name, kind)
+                let node = Node.make(name, kind)
                 node.flags = Flags(rawValue: take(UInt16.self))
                 node.physical = max(0, take(Int64.self))
                 node.logical = max(0, take(Int64.self))

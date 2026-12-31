@@ -29,6 +29,9 @@ Choose disks or folders in the start window, drop them on the window or the Dock
 - The graph can be a treemap, sunburst or flame graph. Click an item to select it in the list, and double-click to zoom in. Select a file type to highlight it.
 - **Duplicates** compares full file contents. Choose SHA-256, SHA-384 or SHA-512 in **Settings → General**. **Select Extra Copies** keeps the oldest file of each group. **Share Storage** replaces the copies with APFS clones, so all files stay and use the space once.
 - **Duplicates → Folders** finds whole folders with the same files and subfolders. Folders with items that can’t be read or are only in the cloud are left out.
+- **Duplicates → Similar Photos** finds bursts, edited versions and other sizes of a photo. The comparison happens on your Mac. Photo libraries, apps, hidden folders and photos that are only in the cloud are left out. **Select Extra Copies** keeps the largest photo of each group.
+- Press ⌘K for the **Command Palette**, which finds commands, settings, recent scans, and folders and files in the open scan. Drag its top row to move it, drag an edge to resize it, or double-click an edge to reset it. Press ⌘T for a new tab.
+- **Finder tags** appear behind names. Right-click an item to change them, or search for a tag in the search options.
 - **Free Up Space** suggests files to delete until your goal is reached. **Uninstall Apps**, **Developer Cleanup** and **Old Downloads** search for one kind of file. Old Downloads goes by the last use or the date a file was added. Nothing is deleted until you review the list and confirm.
 - **What Is This?** in the inspector explains known files and folders and whether they are safe to delete. **Categories** shows sizes by kind, such as photos, apps and code.
 - Protected folders in Settings are never deleted, moved or changed. Scans can hide their contents, and their size still counts.
@@ -80,7 +83,14 @@ Use `--native` instead of `--dev` for a faster build for this Mac’s processor.
    ```
 
    The private key stays in your Keychain. If you already use Sparkle for another app on this Mac, the command keeps that key and both apps share it. Back it up with `generate_keys -x FILE` and keep that file outside the repository. Installed apps only accept updates signed with this key.
-2. Put the current version at the top of [versions.md](versions.md). Run the following command to build the local app and both release files. Finder opens briefly to arrange the disk image.
+2. Create the signing certificate once. It is free and needs no Apple Developer account.
+
+   ```sh
+   ./macos/certificate.sh ~/MacDirStat-signing.p12
+   ```
+
+   macOS links Full Disk Access to the signature of an app. Without a certificate every build counts as a new app. With it, all versions have the same identity and users keep their access when they update. Users who come from a version without the certificate give access one last time. Commit `macos/certificate.sha1`, which only holds the fingerprint. Keep the backup file and its password safe: with another certificate, every user has to give access again. To build releases on another Mac, open the backup there. The first time, macOS asks whether `codesign` may use the key; choose **Always Allow**.
+3. Put the current version at the top of [versions.md](versions.md). Run the following command to build the local app and both release files. Finder opens briefly to arrange the disk image.
 
    ```sh
    ./macos/build.sh
@@ -88,7 +98,7 @@ Use `--native` instead of `--dev` for a faster build for this Mac’s processor.
 
    Use `--release` for just the release files. The GitHub tag defaults to the version heading, such as `1.1.1`. If you plan to use a different tag, pass it when building, for example `--tag v1.1.1`, so the signed feed points to the right download.
 
-3. Attach both files to the GitHub release without renaming them. For version 1.1.1, the build writes `MacDirStat-1.1.1-macOS.dmg` and `appcast.xml` to `macos/.build/releases/1.1.1/`. The updater uses the three-part build number in the filename and checks the signatures of both files.
+4. Attach both files to the GitHub release without renaming them. For version 1.1.1, the build writes `MacDirStat-1.1.1-macOS.dmg` and `appcast.xml` to `macos/.build/releases/1.1.1/`. The updater uses the three-part build number in the filename and checks the signatures of both files.
 
 The app looks for the newest GitHub release that has both files.
 

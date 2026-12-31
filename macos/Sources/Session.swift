@@ -22,7 +22,7 @@ enum Pane: String, CaseIterable, Identifiable {
 
 enum Preferences {
     static let defaults: [String: Any] = [
-        "confirmTrash": true, "showUnknown": true, "showFree": false, "logicalSize": false, "duplicateMinimum": 1000,
+        "confirmTrash": true, "showUnknown": true, "showFree": false, "logicalSize": false, "duplicateMinimum": 1000, "photoMinimum": 100,
         "treemapStyle": TreemapStyle.rows.rawValue, "graphStyle": GraphStyle.treemap.rawValue, "graphPreset": GraphPreset.calm.rawValue,
         "graphLabels": true, "graphFrames": false, "keepHistory": true, "unusedMinimum": 100, "unusedMonths": 12,
         "instantRescan": true, "hideProtected": false, "goal": 20, "downloadMonths": 3
@@ -86,7 +86,18 @@ final class Session {
     private(set) var duplicates: [DuplicateGroup]?
     // Folders with exactly the same contents.
     private(set) var duplicateFolders: [DuplicateGroup]?
-    var comparesFolders = false
+    // Photos that look nearly the same. Their groups have the best version first.
+    private(set) var similarPhotos: [DuplicateGroup]?
+    enum Compared: CaseIterable { case files, folders, photos }
+    var compared = Compared.files
+    var groups: [DuplicateGroup]? {
+        switch compared {
+        case .files: duplicates
+        case .folders: duplicateFolders
+        case .photos: similarPhotos
+        }
+    }
+    var showsPalette = false
     private(set) var results: [Node]?
     private(set) var findings: [Node]?
     private(set) var unused: [Node]?
@@ -106,6 +117,7 @@ final class Session {
     // Everything found with the widest options so far. The lists show the part that matches the options, so changing those needs no new search.
     @ObservationIgnored private var allDuplicates: (groups: [DuplicateGroup], from: Int64)?
     @ObservationIgnored private var allFolders: (groups: [DuplicateGroup], from: Int64)?
+    @ObservationIgnored private var allPhotos: (groups: [DuplicateGroup], from: Int64)?
     @ObservationIgnored private var allUnused: [Unused.Item]?
     @ObservationIgnored private var widening: Task<Void, Never>?
     private(set) var earlierScans: [History.Entry] = []
@@ -155,7 +167,7 @@ final class Session {
         (options, started, duration, isCloudFolder, reopened) = (kept.options, kept.started, kept.duration, kept.isCloudFolder, true)
         let known = Set(kept.earlier.map(\.date))
         earlierScans = History.entries(paths).filter { known.contains($0.date) }
-        (allDuplicates, allFolders, allUnused, used, findings) = (kept.duplicates, kept.folders, kept.unused, kept.used, kept.findings)
+        (allDuplicates, allFolders, allPhotos, allUnused, used, findings) = (kept.duplicates, kept.folders, kept.photos, kept.unused, kept.used, kept.findings)
         (gone, stale) = (kept.gone, kept.stale)
         if kept.measure != measure { withLargeStack { kept.tree.recompute(logical: self.logical, free: Preferences.free, unknown: Preferences.unknown) } }
         Recents.shared.add(paths)
@@ -358,7 +370,7 @@ final class Session {
     func close(keep: Bool = true) {
         if keep, idle, let tree, tree.isLocal, !tree.incomplete, let options {
             KeptScans.shared.add(.init(paths: tree.roots.map(\.name), tree: tree, options: options, measure: measure, started: started, duration: duration, isCloudFolder: isCloudFolder, earlier: earlierScans,
-                                       duplicates: allDuplicates, folders: allFolders, unused: allUnused, used: used, findings: findings, gone: gone, stale: stale))
+                                       duplicates: allDuplicates, folders: allFolders, photos: allPhotos, unused: allUnused, used: used, findings: findings, gone: gone, stale: stale))
             self.tree = nil
         }
         (options, reopened) = (nil, false)
@@ -370,7 +382,7 @@ final class Session {
         (gone, stale) = ([], [])
         previewURL = nil
         selection = []
-        (zoom, hover, duplicates, duplicateFolders, results, findings) = (nil, nil, nil, nil, nil, nil)
+        (zoom, hover, duplicates, duplicateFolders, similarPhotos, results, findings) = (nil, nil, nil, nil, nil, nil, nil)
         forgetFound()
         (unused, used, comparison, earlierScans, repeatRemote, isCloudFolder) = (nil, [:], nil, [], nil, false)
         largest = []
@@ -397,7 +409,7 @@ final class Session {
         if let old {
             // Items only know their folders while their scan exists, so nothing may keep items of the old one.
             old.root.flags.insert(.removed)
-            (duplicates, duplicateFolders, results, findings, unused, used, comparison) = (nil, nil, nil, nil, nil, [:], nil)
+            (duplicates, duplicateFolders, similarPhotos, results, findings, unused, used, comparison) = (nil, nil, nil, nil, nil, nil, [:], nil)
             forgetFound()
         }
         updated()
@@ -438,6 +450,10 @@ final class Session {
         if let all = allFolders {
             for group in all.groups { group.files.removeAll { !$0.isAlive } }
             allFolders!.groups = all.groups.filter { $0.files.count > 1 }
+        }
+        if let all = allPhotos {
+            for group in all.groups { group.files.removeAll { !$0.isAlive } }
+            allPhotos!.groups = all.groups.filter { $0.files.count > 1 }
         }
         applyOptions()
     }
@@ -559,7 +575,8 @@ final class Session {
 
     func findDuplicates() {
         guard canChange else { return }
-        if comparesFolders { return findDuplicateFolders() }
+        if compared == .folders { return findDuplicateFolders() }
+        if compared == .photos { return findSimilarPhotos() }
         let algorithm = DuplicateHash.current, minimum = duplicateMinimum
         pane = .duplicates
         analyze(String(localized: "Comparing files"), { Duplicates.find(in: $0, minimum: minimum, algorithm: algorithm, progress: $1) }) { self.allDuplicates = ($0, minimum); self.applyOptions() }
@@ -571,17 +588,40 @@ final class Session {
         analyze(String(localized: "Comparing folders"), { DuplicateFolders.find(in: $0, minimum: minimum, algorithm: algorithm, progress: $1) }, cancelled: resetMinimum) { self.allFolders = ($0, minimum); self.applyOptions() }
     }
 
-    private var duplicateMinimum: Int64 { Int64(UserDefaults.standard.integer(forKey: "duplicateMinimum")) * 1000 }
+    private func findSimilarPhotos() {
+        let minimum = duplicateMinimum
+        pane = .duplicates
+        analyze(String(localized: "Comparing photos"), { SimilarPhotos.find(in: $0, minimum: minimum, progress: $1) }, cancelled: resetMinimum) { self.allPhotos = ($0, minimum); self.applyOptions() }
+    }
+
+    // The smallest size that the last search looked at.
+    private var searchedFrom: Int64? {
+        switch compared {
+        case .files: allDuplicates?.from
+        case .folders: allFolders?.from
+        case .photos: allPhotos?.from
+        }
+    }
+
+    // Smaller versions of a photo are often below the size that matters for other files, so photos have their own setting.
+    var minimumKey: String { compared == .photos ? "photoMinimum" : "duplicateMinimum" }
+    private var duplicateMinimum: Int64 { Self.minimum(minimumKey) }
+    private static func minimum(_ key: String) -> Int64 { Int64(UserDefaults.standard.integer(forKey: key)) * 1000 }
 
     private func forgetFound() {
         widening?.cancel()
-        (allDuplicates, allFolders, allUnused) = (nil, nil, nil)
+        (allDuplicates, allFolders, allPhotos, allUnused) = (nil, nil, nil, nil)
     }
 
     private func applyOptions() {
-        let minimum = duplicateMinimum
+        let minimum = Self.minimum("duplicateMinimum"), smallest = Self.minimum("photoMinimum")
         duplicates = allDuplicates.map { $0.groups.filter { $0.size >= minimum } }
         duplicateFolders = allFolders.map { $0.groups.filter { $0.size >= minimum } }
+        // Similar photos have different sizes, so a group can lose some of them.
+        similarPhotos = allPhotos.map { $0.groups.compactMap { group in
+            let files = group.files.filter { $0.logical >= smallest }
+            return files.count == group.files.count ? group : files.count < 2 ? nil : DuplicateGroup(algorithm: group.algorithm, hash: "", size: files[0].logical, files: files, clones: group.clones)
+        } }
         unused = allUnused.map { all in
             let minimum = Int64(UserDefaults.standard.integer(forKey: "unusedMinimum")) * 1_000_000
             let limit = Int64(Calendar.current.date(byAdding: .month, value: -UserDefaults.standard.integer(forKey: "unusedMonths"), to: Date())!.timeIntervalSince1970)
@@ -590,7 +630,7 @@ final class Session {
         // What is no longer in the list can't stay selected.
         let shown: [Node]? = switch pane {
         case .unused: unused
-        case .duplicates: (comparesFolders ? duplicateFolders : duplicates)?.flatMap(\.files)
+        case .duplicates: groups?.flatMap(\.files)
         default: nil
         }
         if let shown, !selection.isEmpty {
@@ -604,12 +644,16 @@ final class Session {
     func optionsChanged() {
         applyOptions()
         widening?.cancel()
-        guard pane == .duplicates, let from = comparesFolders ? allFolders?.from : allDuplicates?.from, duplicateMinimum < from else { return }
+        guard pane == .duplicates, let from = searchedFrom, duplicateMinimum < from else { return }
         widening = Task {
             try? await Task.sleep(for: .milliseconds(500))
             while !Task.isCancelled, activity != nil { try? await Task.sleep(for: .milliseconds(100)) }
             guard !Task.isCancelled, pane == .duplicates, canChange else { return }
-            if comparesFolders { findDuplicateFolders() } else { findSmallerDuplicates() }
+            switch compared {
+            case .files: findSmallerDuplicates()
+            case .folders: findDuplicateFolders()
+            case .photos: findSimilarPhotos()
+            }
         }
     }
 
@@ -625,8 +669,8 @@ final class Session {
 
     // A stopped search leaves the slider at the size that the list has.
     private func resetMinimum() {
-        guard let from = comparesFolders ? allFolders?.from : allDuplicates?.from, duplicateMinimum < from else { return }
-        UserDefaults.standard.set(Int(from / 1000), forKey: "duplicateMinimum")
+        guard let from = searchedFrom, duplicateMinimum < from else { return }
+        UserDefaults.standard.set(Int(from / 1000), forKey: minimumKey)
     }
 
     func run(_ saved: SavedSearch) {
@@ -897,6 +941,19 @@ final class Session {
         }
     }
 
+    // Finder shows the same tags, because they are stored with the files.
+    func setTag(_ name: String, _ isOn: Bool) {
+        let nodes = present(editable), paths = nodes.map(\.path)
+        guard !paths.isEmpty else { return }
+        Task {
+            let failures = await Task.detached(priority: .userInitiated) {
+                paths.compactMap { path -> String? in do { try FinderTags.change(name, isOn, path); return nil } catch { return error.localizedDescription } }
+            }.value
+            TagCache.shared.clear()
+            if !failures.isEmpty { error = failures.prefix(5).joined(separator: "\n") + (failures.count > 5 ? String(localized: "\nand \(failures.count - 5) more") : "") }
+        }
+    }
+
     // The selected files, or every group if none are selected.
     func shareDuplicates() {
         guard let duplicates, canChange else { return }
@@ -919,7 +976,7 @@ final class Session {
     }
 
     func selectExtraCopies() {
-        selection = ((comparesFolders ? duplicateFolders : duplicates) ?? []).flatMap { $0.files.dropFirst() }
+        selection = (groups ?? []).flatMap { $0.files.dropFirst() }
     }
 
     func emptyTrash() {

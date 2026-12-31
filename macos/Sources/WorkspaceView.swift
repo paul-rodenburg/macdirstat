@@ -62,13 +62,16 @@ struct WorkspaceView: View {
                 .navigationTitle(title)
                 .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
-                .inspector(isPresented: Binding(get: { inspector && session.phase != .start && session.tool == nil }, set: { if session.phase != .start, session.tool == nil { inspector = $0 } })) {
+                .inspector(isPresented: showsInspector) {
                     InspectorView(session: session, highlight: $highlight).inspectorColumnWidth(min: 230, ideal: 270, max: 420)
                 }
                 // The side panel only slides when its own button is used, not with every page.
                 .transaction(value: session.tool) { $0.disablesAnimations = true; $0.animation = nil }
         }
         .overlay { DropArea(targeted: { dropping = $0 }, drop: { Router.shared.open($0, in: session) }).ignoresSafeArea().accessibilityHidden(true) }
+        .overlay {
+            if session.showsPalette { CommandPalette(session: session) }
+        }
         .overlay {
             if dropping {
                 RoundedRectangle(cornerRadius: 20).strokeBorder(.tint, lineWidth: 3).padding(5).allowsHitTesting(false)
@@ -110,6 +113,12 @@ struct WorkspaceView: View {
         }
     }
 
+    // A window that goes behind another tab reports that its inspector closed, which would close it in every window.
+    private var showsInspector: Binding<Bool> {
+        Binding(get: { inspector && session.phase != .start && session.tool == nil },
+                set: { if session.phase != .start, session.tool == nil, session.window?.isKeyWindow == true { inspector = $0 } })
+    }
+
     private var title: String {
         switch session.tool {
         case .history: String(localized: "History")
@@ -147,7 +156,7 @@ struct WorkspaceView: View {
         switch session.pane {
         case .files, .largest: true
         case .search: session.results != nil
-        case .duplicates: (session.comparesFolders ? session.duplicateFolders : session.duplicates) != nil
+        case .duplicates: session.groups != nil
         case .permissions: session.findings != nil
         case .unused: session.unused != nil
         case .changes, .compare: false
@@ -342,6 +351,10 @@ struct Sidebar: View {
                 Section("Recent Scans") {
                     ForEach(recents.scans, id: \.self) { paths in
                         RecentScanRow(paths: paths, scan: { session.reopen(paths) }, remove: { recents.remove(paths) })
+                            .contextMenu {
+                                Button("Scan in New Tab") { Router.shared.openTab(paths) }
+                                Button("Remove from Recent Scans") { recents.remove(paths) }
+                            }
                     }
                 }
             }
@@ -373,7 +386,7 @@ struct Sidebar: View {
 
     private func badge(_ pane: Pane) -> Int {
         switch pane {
-        case .duplicates: (session.comparesFolders ? session.duplicateFolders : session.duplicates)?.count ?? 0
+        case .duplicates: session.groups?.count ?? 0
         case .search: session.results?.count ?? 0
         case .permissions: session.findings?.count ?? 0
         case .unused: session.unused?.count ?? 0
@@ -537,11 +550,19 @@ struct ActivityCard: View {
 struct WindowReader: NSViewRepresentable {
     let found: (NSWindow?) -> Void
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+        let view = Finder()
         DispatchQueue.main.async { found(view.window) }
         return view
     }
     func updateNSView(_ view: NSView, context: Context) {}
+
+    // Knows the window before it appears, so a new tab doesn't show up as a loose window first.
+    private final class Finder: NSView {
+        override func viewWillMove(toWindow window: NSWindow?) {
+            super.viewWillMove(toWindow: window)
+            if let window { Router.shared.join(window) }
+        }
+    }
 }
 
 extension FocusedValues {

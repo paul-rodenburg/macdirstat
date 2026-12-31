@@ -427,9 +427,9 @@ import AppKit
         try Data(windows.utf8).write(to: url)
         let imported = try Reports.load(url, logical: false, free: false, unknown: false)
         check(imported.root.files == 2 && imported.root.folders == 1 && imported.root.physical == 8192 && imported.root.logical == 300, "Windows reports")
-        let volume = Node("/", .volume)
+        let volume = Node.make("/", .volume)
         volume.flags = .root
-        let file = Node("a.txt", .file)
+        let file = Node.make("a.txt", .file)
         (file.parent, file.physical, file.logical) = (volume, 100, 100)
         volume.children = [file]
         let disk = FileTree(root: volume, spaces: [ObjectIdentifier(volume): VolumeSpace(total: 1000, free: 300)])

@@ -287,7 +287,7 @@ enum Unused {
         return result.sorted { $0.node.physical > $1.node.physical }
     }
 
-    private static func isPackage(_ name: String) -> Bool {
+    static func isPackage(_ name: String) -> Bool {
         ["app", "photoslibrary", "musiclibrary", "tvlibrary", "imovielibrary", "fcpbundle", "logicx", "band", "sparsebundle", "bundle", "framework", "plugin", "pvm", "utm", "vmwarevm", "xcarchive", "rtfd", "key", "pages", "numbers"]
             .contains(Node.fileExtension(name))
     }
@@ -321,6 +321,8 @@ struct SearchQuery: Codable, Equatable {
     var maximum: Int64 = 0
     var owner = ""
     var category: Category?
+    // The name of a Finder tag. Empty finds everything that has a tag.
+    var tag: String?
 
     static let limit = 50_000
 
@@ -349,9 +351,25 @@ struct SearchQuery: Codable, Equatable {
                 }
             }
             if match { result.append(node) }
-            return !progress.isCancelled && result.count < Self.limit
+            return !progress.isCancelled && (tag != nil || result.count < Self.limit)
         }
+        if let tag { result = Self.tagged(result, tag, progress) }
         return result.sorted { $0.size(logical) > $1.size(logical) }
+    }
+
+    // A scan doesn’t read tags, because that takes a moment for each file. So this comes after all other conditions.
+    private static func tagged(_ nodes: [Node], _ tag: String, _ progress: TaskProgress) -> [Node] {
+        let size = 512, lock = NSLock()
+        var result = [Node]()
+        progress.expect(Int64(nodes.count))
+        DispatchQueue.concurrentPerform(iterations: (nodes.count + size - 1) / size) { part in
+            guard !progress.isCancelled, lock.withLock({ result.count < limit }) else { return }
+            let some = nodes[part * size..<min((part + 1) * size, nodes.count)]
+            let found = some.filter { node in FinderTags.read(node.path).contains { tag.isEmpty || $0.name == tag } }
+            lock.withLock { result += found }
+            progress.add(Int64(some.count))
+        }
+        return Array(result.prefix(limit))
     }
 
     private static func contains(_ value: String, _ needle: String, _ exact: Bool) -> Bool {
@@ -385,9 +403,9 @@ final class SavedSearches {
     }
 
     // Asks for the name of a search. Returns nil when the person cancels.
-    static func askName(_ name: String) -> String? {
+    static func askName(_ name: String, title: String = String(localized: "Name of this search")) -> String? {
         let alert = NSAlert(), field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        alert.messageText = String(localized: "Name of this search")
+        alert.messageText = title
         field.stringValue = name
         alert.accessoryView = field
         alert.addButton(withTitle: String(localized: "Save"))

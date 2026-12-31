@@ -212,7 +212,7 @@ import SwiftUI
             case 26: if let item = queue.items.randomElement(using: &random) { queue.remove([item.id]) }
             case 27: session.selectExtraCopies()
             case 28: for _ in 0..<30 { write(path(), number(0..<30_000)) }
-            case 30: session.comparesFolders.toggle()
+            case 30: session.compared = Session.Compared.allCases[number(0..<3)]
             case 31: UserDefaults.standard.set(number(0..<2) == 0, forKey: "instantRescan")
             case 32: session.scan([base], everything: true)
             case 29 where number(0..<3) > 0: session.selection = [anyNode(session)].compactMap { $0 }; asked += requests(session).count; queue.add(requests(session), .delete)

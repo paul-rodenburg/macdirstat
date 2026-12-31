@@ -7,7 +7,7 @@ final class KeptScans {
     // Too much can have changed after this time, so the locations are scanned again.
     static let life: TimeInterval = 6 * 3600
     // The last scan always stays. Older ones only while there are few items, because each item takes memory.
-    static let limit = 2_000_000
+    static let limit = 2_500_000
 
     struct Scan {
         let paths: [String]
@@ -21,6 +21,7 @@ final class KeptScans {
         let earlier: [History.Entry]
         let duplicates: (groups: [DuplicateGroup], from: Int64)?
         let folders: (groups: [DuplicateGroup], from: Int64)?
+        var photos: (groups: [DuplicateGroup], from: Int64)?
         let unused: [Unused.Item]?
         let used: [ObjectIdentifier: Int64]
         let findings: [Node]?

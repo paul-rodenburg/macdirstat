@@ -94,24 +94,46 @@ struct PaneView: View {
     private var duplicates: some View {
         VStack(spacing: 0) {
             // Before a search the choice is part of the start page.
-            if (session.comparesFolders ? session.duplicateFolders : session.duplicates) != nil {
+            if session.groups != nil {
                 HStack {
                     DuplicateKind(session: session)
                     Spacer(minLength: 8)
-                    DuplicateOptionsButton(session: session)
+                    DuplicateOptionsButton(session: session).id(session.minimumKey)
                 }.padding(.horizontal, 16).padding(.top, 10)
             }
-            if session.comparesFolders { duplicateFolders } else { duplicateFiles }
+            switch session.compared {
+            case .files: duplicateFiles
+            case .folders: duplicateFolders
+            case .photos: similarPhotos
+            }
         }
     }
 
-    private func duplicateStart(_ title: String, _ text: String) -> some View {
-        StartPage(icon: Pane.duplicates.icon, title: title, text: text, points: [String(localized: "Same size"), String(localized: "Same contents"), String(localized: "Extra copies")],
-                  button: String(localized: "Find Duplicates"), enabled: session.canChange, start: session.findDuplicates) {
+    private func duplicateStart(_ title: String, _ text: String, points: [String] = [String(localized: "Same size"), String(localized: "Same contents"), String(localized: "Extra copies")],
+                                icon: String = Pane.duplicates.icon, button: String = String(localized: "Find Duplicates")) -> some View {
+        StartPage(icon: icon, title: title, text: text, points: points,
+                  button: button, enabled: session.canChange, start: session.findDuplicates) {
             VStack(spacing: 18) {
                 DuplicateKind(session: session)
-                DuplicateOptions(session: session)
+                DuplicateOptions(session: session).id(session.minimumKey)
             }
+        }
+    }
+
+    @ViewBuilder private var similarPhotos: some View {
+        if let groups = session.similarPhotos {
+            VStack(spacing: 0) {
+                bar(String(localized: "\(Format.count(groups.count, "group")) · \(Format.size(groups.reduce(0) { $0 + $1.reclaimable })) can be freed")) {
+                    Button("Select Extra Copies") { session.selectExtraCopies() }.disabled(groups.isEmpty).help("Selects all but the largest photo in each group")
+                }
+                if groups.isEmpty { ContentUnavailableView("No similar photos", systemImage: "checkmark.circle").frame(maxHeight: .infinity) }
+                else { FileOutline(session: session, content: .groups(groups), pane: .duplicates, thumbnails: true).id("photos") }
+            }
+        } else if session.tree?.imported == true {
+            ContentUnavailableView("Not available in reports", systemImage: "photo.on.rectangle.angled", description: Text("Scan the folders on this Mac to compare files.")).frame(maxHeight: .infinity)
+        } else {
+            duplicateStart(String(localized: "Find similar photos"), String(localized: "Finds photos that look nearly the same. They are compared on this Mac. Photos in a photo library, inside apps or only in the cloud are left out."),
+                           points: [String(localized: "Bursts"), String(localized: "Edited versions"), String(localized: "Other sizes")], icon: "photo.on.rectangle.angled", button: String(localized: "Find Similar Photos"))
         }
     }
 
@@ -153,13 +175,17 @@ struct PaneView: View {
 struct DuplicateKind: View {
     @Bindable var session: Session
     var body: some View {
-        GlassSwitch(title: "Duplicates", selection: $session.comparesFolders, items: [(false, "Files"), (true, "Folders")]).disabled(!session.idle)
+        GlassSwitch(title: "Duplicates", selection: $session.compared, items: [(.files, "Files"), (.folders, "Folders"), (.photos, "Similar Photos")], padding: 16).disabled(!session.idle)
     }
 }
 
 struct DuplicateOptions: View {
     let session: Session
-    @AppStorage("duplicateMinimum") private var minimum = 1000
+    @AppStorage private var minimum: Int
+    init(session: Session) {
+        self.session = session
+        _minimum = AppStorage(wrappedValue: 1000, session.minimumKey)
+    }
     var body: some View {
         StepSlider(title: String(localized: "Larger than"), steps: Steps.duplicates, name: Steps.kilobytes, value: $minimum)
             .onChange(of: minimum) { session.optionsChanged() }
@@ -168,7 +194,11 @@ struct DuplicateOptions: View {
 
 private struct DuplicateOptionsButton: View {
     let session: Session
-    @AppStorage("duplicateMinimum") private var minimum = 1000
+    @AppStorage private var minimum: Int
+    init(session: Session) {
+        self.session = session
+        _minimum = AppStorage(wrappedValue: 1000, session.minimumKey)
+    }
     var body: some View {
         OptionsButton(summary: String(localized: "Larger than") + " " + Steps.kilobytes(minimum), all: Steps.duplicates.map { String(localized: "Larger than") + " " + Steps.kilobytes($0) }) { DuplicateOptions(session: session) }
     }
@@ -399,6 +429,7 @@ struct DetailsView: View {
                     if session.tree?.isLocal == true, let list = Permissions.accessList(node.path) {
                         Section("Access Control List") { Text(list).font(.caption).textSelection(.enabled) }
                     }
+                    if session.tree?.isLocal == true { TagList(path: node.path) }
                     Section("Location") { Text(node.path).font(.callout).textSelection(.enabled) }
                     if node.kind == .file, session.tree?.isLocal == true, node.flags.isDisjoint(with: [.cloudOnly, .symlink]) {
                         Section("SHA-256") {
@@ -439,6 +470,21 @@ struct DetailsView: View {
     }
 }
 
+private struct TagList: View {
+    let path: String
+    @State private var tags = [FinderTags.Tag]()
+
+    var body: some View {
+        Section("Finder Tags") {
+            if tags.isEmpty { Text("No tags").foregroundStyle(.secondary) }
+            ForEach(tags, id: \.self) { tag in
+                Label { Text(tag.name) } icon: { Image(nsImage: FinderTags.image(tag)) }
+            }
+        }
+        .task(id: "\(TagCache.shared.revision) " + path) { let path = path; tags = await Task.detached { FinderTags.read(path) }.value }
+    }
+}
+
 struct SearchSheet: View {
     let session: Session
     @Environment(\.dismiss) private var dismiss
@@ -464,6 +510,14 @@ struct SearchSheet: View {
                     TextField("At least (MB)", text: $minimum)
                     TextField("At most (MB)", text: $maximum)
                     if session.tree?.isRemote != true { TextField("Owner", text: $query.owner) }
+                    if session.tree?.isLocal == true {
+                        Picker("Finder tag", selection: $query.tag) {
+                            Text("Any").tag(String?.none)
+                            Text("With a tag").tag(String?.some(""))
+                            Divider()
+                            ForEach(tags, id: \.self) { Text($0).tag(String?.some($0)) }
+                        }
+                    }
                 }
             }.formStyle(.grouped)
             HStack {
@@ -478,14 +532,21 @@ struct SearchSheet: View {
                 }.keyboardShortcut(.defaultAction)
             }.padding(20)
         }
-        .frame(width: 460, height: 480)
+        .frame(width: 460, height: 520)
         .onAppear {
             query = session.query
             if session.tree?.isRemote == true { query.owner = "" }
+            if session.tree?.isLocal != true { query.tag = nil }
             if !session.searchText.isEmpty { query.text = session.searchText }
             minimum = text(query.minimum)
             maximum = text(query.maximum)
         }
+    }
+
+    // A saved search can have a tag that isn't in Finder's menu.
+    private var tags: [String] {
+        let names = FinderTags.favorites.map(\.name)
+        return names + (query.tag.map { $0.isEmpty || names.contains($0) ? [] : [$0] } ?? [])
     }
 
     private func bytes(_ text: String) -> Int64 {

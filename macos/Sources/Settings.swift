@@ -463,17 +463,17 @@ private struct PresetPreview: View {
     @Environment(\.displayScale) private var scale
 
     private static let tree: FileTree = {
-        let root = Node("Example", .folder)
+        let root = Node.make("Example", .folder)
         root.flags = .root
         let types = ["", "mov", "jpg", "zip", "pdf", "swift", "mp3"]
         var seed: UInt64 = 42
         func random(_ limit: UInt64) -> UInt64 { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return (seed >> 33) % limit }
         for folder in ["Movies", "Pictures", "Projects", "Music", "Documents"] {
-            let parent = Node(folder, .folder)
+            let parent = Node.make(folder, .folder)
             parent.parent = root
             root.children.append(parent)
             for index in 0..<Int(5 + random(16)) {
-                let type = Int32(1 + random(6)), file = Node("File \(index).\(types[Int(type)])", .file)
+                let type = Int32(1 + random(6)), file = Node.make("File \(index).\(types[Int(type)])", .file)
                 file.parent = parent
                 file.type = type
                 file.physical = Int64(1_000_000 + random(60_000_000) * (1 + random(4)))
