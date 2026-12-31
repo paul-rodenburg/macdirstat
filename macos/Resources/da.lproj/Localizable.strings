@@ -264,7 +264,7 @@
 "Save Scan Report…" = "Arkiver scanningsrapport…";
 "Save Duplicates Report…" = "Arkiver dubletrapport…";
 "Save Permissions Report…" = "Arkiver tilladelsesrapport…";
-"Refresh Selection" = "Opdater det valgte";
+"Scan Selection Again" = "Scan det valgte igen";
 "Copy Path" = "Kopier sti";
 "Show" = "Vis";
 "Select Parent" = "Vælg overordnet mappe";
@@ -292,7 +292,6 @@
 "Sparkle License" = "Sparkles licens";
 "Source Code" = "Kildekode";
 "Show in All Files" = "Vis i Alle filer";
-"Scan in New Window" = "Scan i nyt vindue";
 "Exclude from Scans" = "Udelad fra scanninger";
 "Share Storage with Clones…" = "Del lagring med kloner…";
 "More Cleanups" = "Flere oprydninger";
@@ -799,7 +798,7 @@
 "Files and folders you delete in MacDirStat appear here until you quit the app." = "Arkiver og mapper, du sletter i MacDirStat, vises her, indtil du slutter appen.";
 "Restored" = "Gendannet";
 "New Tab" = "Ny fane";
-"Scan in New Tab" = "Scan i ny fane";
+"Open in New Tab" = "Åbn i ny fane";
 "Command Palette" = "Kommandopalet";
 "Search commands, settings and files" = "Søg i kommandoer, indstillinger og filer";
 "No results" = "Ingen resultater";
@@ -821,3 +820,15 @@
 "Finds photos that look nearly the same. They are compared on this Mac. Photos in a photo library, inside apps or only in the cloud are left out." = "Finder fotos, der ser næsten ens ud. De sammenlignes på denne Mac. Fotos i et fotobibliotek, i apps eller kun i skyen udelades.";
 "Find Similar Photos" = "Find lignende fotos";
 "Command Palette…" = "Kommandopalet…";
+"Tabs" = "Faner";
+"Less Memory" = "Mindre hukommelse";
+"Press ⌘K to find any command, setting, scan, folder or file." = "Tryk på ⌘K for at finde enhver kommando, indstilling, scanning, mappe eller fil.";
+"Press ⌘T to keep several scans in one window." = "Tryk på ⌘T for at have flere scanninger i ét vindue.";
+"Find photos that look nearly the same, such as bursts, edited versions and other sizes." = "Find fotos, der næsten er ens, f.eks. serier, redigerede versioner og andre størrelser.";
+"See Finder tags in the lists, change them and search for them." = "Se Finder-mærker på listerne, skift dem, og søg efter dem.";
+"Large scans use about a fifth less memory, and more scans stay open." = "Store scanninger bruger omkring en femtedel mindre hukommelse, og flere scanninger forbliver åbne.";
+"After this update, turn it on one last time. It then stays on after future updates." = "Slå det til en sidste gang efter denne opdatering. Derefter forbliver det slået til efter fremtidige opdateringer.";
+"File Format:" = "Arkivformat:";
+"Open a new tab (⌘T)" = "Åbn en ny fane (⌘T)";
+"Opening folder" = "Åbner mappe";
+"Open in New Window" = "Åbn i nyt vindue";

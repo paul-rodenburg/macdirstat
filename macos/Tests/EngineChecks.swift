@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 @main struct EngineChecks {
     static var failures = 0
@@ -42,6 +43,7 @@ import AppKit
         guidePlacement()
         welcome()
         recentScans()
+        olderVersions()
         try freshInstall(work)
         try deviceScan(work)
         try hashes(work)
@@ -220,7 +222,41 @@ import AppKit
         check(defaults.string(forKey: "introducedVersion") == "1.2.3", "going back keeps what was shown")
         check(News.large(from: "1.2", to: "2.0") && News.large(from: "1.9", to: "1.10") && !News.large(from: "1.1", to: "1.1.1") && !News.large(from: "2.0", to: "1.9"), "large updates")
         check(News.since("1.1", upTo: "1.1.9").isEmpty && News.since("1.2", upTo: "1.2").isEmpty, "only what this version has")
+        check(News.since("1.2", upTo: "1.3").map(\.version) == ["1.3"] && News.since("1.1.3", upTo: "1.3").map(\.version) == ["1.3", "1.2"] && News.since("1.1", upTo: "1.2").map(\.version) == ["1.2"], "every skipped version, the newest first")
+        check(updated(from: "1.2", to: "1.3") == .news(since: "1.2") && updated(from: "1.3", to: "1.3.1") == nil, "1.3 shows what is new")
+        // A new large version needs an introduction.
+        let newest = (try? String(contentsOfFile: "versions.md", encoding: .utf8))?.firstMatch(of: /(?m)^## ([0-9.]+)/).map { String($0.1) } ?? ""
+        check(!newest.isEmpty && !News.large(from: News.all.last!.version, to: newest) && !News.older(newest, News.all.last!.version), "version \(newest) has an introduction")
         for news in News.all { check(Set(news.features.map(\.id)).count == news.features.count, "features of \(news.version) differ") }
+    }
+
+    // Icons that macOS 14 doesn't have would stay empty there, which the compiler doesn't notice.
+    @MainActor static func olderVersions() {
+        struct Availability: Decodable { let symbols: [String: String], year_to_release: [String: [String: String]] }
+        let file = "/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources/name_availability.plist"
+        guard let data = FileManager.default.contents(atPath: file), let known = try? PropertyListDecoder().decode(Availability.self, from: data) else { return check(false, "list of icons") }
+        func missing(_ name: String) -> Bool {
+            guard let year = known.symbols[name], let version = known.year_to_release[year]?["macOS"] else { return false }
+            return version.compare("14.0", options: .numeric) == .orderedDescending
+        }
+        check(missing("finder") && !missing("folder"), "icons of older versions")
+        for folder in ["Sources", "Extensions"] {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] where name.hasSuffix(".swift") && name != "Compatibility.swift" {
+                let code = (try? String(contentsOfFile: "\(folder)/\(name)", encoding: .utf8)) ?? ""
+                // "numbers" is a file extension here.
+                for match in code.matches(of: /"([a-z0-9]+(?:\.[a-z0-9]+)*)"/) where match.1 != "numbers" { check(!missing(String(match.1)), "macOS 14 has no icon \(match.1), used in \(name)") }
+            }
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText, .json]
+        let picker = FormatPicker(panel: panel)
+        check(picker.menuButton.numberOfItems == 2 && panel.allowedContentTypes == [.commaSeparatedText], "the first format is chosen")
+        picker.menuButton.selectItem(at: 1)
+        picker.choose()
+        check(panel.allowedContentTypes == [.json], "the chosen format")
+        picker.menuButton.selectItem(at: 0)
+        picker.choose()
+        check(panel.allowedContentTypes == [.commaSeparatedText], "back to the first format")
     }
 
     @MainActor static func recentScans() {
@@ -453,6 +489,48 @@ import AppKit
         tree.recompute(logical: false, free: false, unknown: false)
         check(fresh.path == base + "/docs" && !docs.isAlive && tree.find(base + "/docs/new.zip")?.parent === fresh, "refresh keeps paths")
         check(tree.types.contains { $0.name == "zip" && $0.files == 1 }, "refresh adds file types")
+        for path in [base, base + "/docs", base + "/photos"] {
+            // A folder that opens in a tab of its own looks like a new scan of it.
+            let part = tree.part(tree.find(path)!), again = scan(path)
+            part.recompute(logical: false, free: false, unknown: false)
+            func rows(_ tree: FileTree) -> [String] { var rows = [String](); tree.root.visit { rows.append("\($0.path) \($0.logical) \($0.files) \($0.folders) \($0.modified) \($0.mode) \($0.flags.subtracting(.sharedLink).rawValue)") }; return rows.sorted() }
+            func types(_ tree: FileTree) -> [String] { tree.types.map { "\($0.name) \($0.files) \($0.logical)" }.sorted() }
+            // Either of two hard links can be the one that counts.
+            let odd = Array(Set(rows(part)).symmetricDifference(rows(again)))
+            check(odd.isEmpty && types(part) == types(again) && part.root.physical == again.root.physical, "\(path) as a part is like a scan: \(odd.prefix(4))")
+            check(part.root !== tree.find(path) && part.roots.map(\.name) == [path] && part.scanned == tree.scanned, "the part is a copy")
+        }
+        // Folders that are read again fill up like in a new scan, and go back when that is cancelled.
+        func state(_ tree: FileTree) -> [String] {
+            var rows = tree.types.map { "\($0.name) \($0.files) \($0.logical)" } + ["\(tree.root.physical) \(tree.unreadable)"]
+            tree.root.visit { rows.append("\($0.path) \($0.logical) \($0.files) \($0.folders) \($0.modified) \($0.mode)") }
+            return rows.sorted()
+        }
+        for paths in [[base], [base + "/docs"], [base + "/docs", base + "/photos"]] {
+            for keeping in [false, true] {
+                let live = scan(base), before = state(live), nodes = paths.map { live.find($0)! }
+                try! write(base + "/docs/later.new", 70_000)
+                let scanner = Scanner(paths, part: true)
+                scanner.start(live, again: nodes.map { node in var info = stat(); stat(node.path, &info); return (node: node, info: info) }, logical: false)
+                check(live.isReading && nodes.allSatisfy { $0.children.isEmpty } && live.progress(live.root) == 0, "\(paths) start empty")
+                let spaces = scanner.wait()
+                scanner.advance(live, logical: false)
+                check(!live.isReading && live.root.files == scan(base).root.files, "\(paths) fill up: \(live.progress(live.root) ?? 1)")
+                scanner.finishAgain(live, spaces, keeping: keeping, logical: false, free: false, unknown: false)
+                check(nodes.allSatisfy { $0.isAlive && live.find($0.path) === $0 }, "\(paths) stay the same items")
+                let odd = Array(Set(state(live)).symmetricDifference(keeping ? state(scan(base)) : before))
+                check(odd.isEmpty, "\(paths) again, kept: \(keeping): \(odd.prefix(4))")
+                if paths == [base] {
+                    _ = live.takeRemoved()
+                    live.recompute(logical: false, free: false, unknown: false)
+                    check(Array(Set(state(live)).symmetricDifference(keeping ? state(scan(base)) : before)).isEmpty, "the removed items aren't needed")
+                }
+                unlink(base + "/docs/later.new")
+            }
+        }
+        let whole = tree.root.items, part = tree.part(tree.find(base + "/docs")!)
+        part.remove([part.find(base + "/docs/new.zip")!])
+        check(tree.root.items == whole && tree.find(base + "/docs/new.zip")?.isAlive == true, "changes in a part leave the scan alone")
         unlink(base + "/docs/new.zip")
     }
 

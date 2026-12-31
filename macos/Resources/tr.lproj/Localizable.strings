@@ -264,7 +264,7 @@
 "Save Scan Report…" = "Tarama Raporunu Kaydet…";
 "Save Duplicates Report…" = "Yinelenenler Raporunu Kaydet…";
 "Save Permissions Report…" = "İzinler Raporunu Kaydet…";
-"Refresh Selection" = "Seçimi Yenile";
+"Scan Selection Again" = "Seçimi Yeniden Tara";
 "Copy Path" = "Yolu Kopyala";
 "Show" = "Göster";
 "Select Parent" = "Üst Klasörü Seç";
@@ -292,7 +292,6 @@
 "Sparkle License" = "Sparkle Lisansı";
 "Source Code" = "Kaynak Kodu";
 "Show in All Files" = "Tüm Dosyalar’da Göster";
-"Scan in New Window" = "Yeni Pencerede Tara";
 "Exclude from Scans" = "Taramalardan Hariç Tut";
 "Share Storage with Clones…" = "Saklama Alanını Klonlarla Paylaştır…";
 "More Cleanups" = "Diğer Temizlikler";
@@ -799,7 +798,7 @@
 "Files and folders you delete in MacDirStat appear here until you quit the app." = "MacDirStat’ta sildiğiniz dosya ve klasörler uygulamadan çıkana kadar burada görünür.";
 "Restored" = "Geri yüklendi";
 "New Tab" = "Yeni Sekme";
-"Scan in New Tab" = "Yeni Sekmede Tara";
+"Open in New Tab" = "Yeni Sekmede Aç";
 "Command Palette" = "Komut Paleti";
 "Search commands, settings and files" = "Komutları, ayarları ve dosyaları ara";
 "No results" = "Sonuç yok";
@@ -821,3 +820,15 @@
 "Finds photos that look nearly the same. They are compared on this Mac. Photos in a photo library, inside apps or only in the cloud are left out." = "Neredeyse aynı görünen fotoğrafları bulur. Bu Mac’te karşılaştırılırlar. Fotoğraf arşivindeki, uygulamaların içindeki veya yalnızca buluttaki fotoğraflar atlanır.";
 "Find Similar Photos" = "Benzer fotoğrafları bul";
 "Command Palette…" = "Komut Paleti…";
+"Tabs" = "Sekmeler";
+"Less Memory" = "Daha Az Bellek";
+"Press ⌘K to find any command, setting, scan, folder or file." = "Herhangi bir komutu, ayarı, taramayı, klasörü veya dosyayı bulmak için ⌘K tuşlarına basın.";
+"Press ⌘T to keep several scans in one window." = "Birden çok taramayı tek pencerede tutmak için ⌘T tuşlarına basın.";
+"Find photos that look nearly the same, such as bursts, edited versions and other sizes." = "Seri çekimler, düzenlenmiş sürümler ve farklı boyutlar gibi neredeyse aynı görünen fotoğrafları bulun.";
+"See Finder tags in the lists, change them and search for them." = "Finder etiketlerini listelerde görün, değiştirin ve arayın.";
+"Large scans use about a fifth less memory, and more scans stay open." = "Büyük taramalar yaklaşık beşte bir daha az bellek kullanır ve daha fazla tarama açık kalır.";
+"After this update, turn it on one last time. It then stays on after future updates." = "Bu güncellemeden sonra son bir kez açın. Sonraki güncellemelerde açık kalır.";
+"File Format:" = "Dosya biçimi:";
+"Open a new tab (⌘T)" = "Yeni bir sekme aç (⌘T)";
+"Opening folder" = "Klasör açılıyor";
+"Open in New Window" = "Yeni Pencerede Aç";

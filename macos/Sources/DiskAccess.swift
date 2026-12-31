@@ -190,7 +190,7 @@ struct DiskAccessGuide: View {
         }
         .formStyle(.grouped)
         .scrollBounceBehavior(.basedOnSize)
-        .safeAreaBar(edge: .bottom) { buttons }
+        .bottomBar { buttons }
         .environment(\.locale, language.locale)
         .environment(\.layoutDirection, language.rightToLeft ? .rightToLeft : .leftToRight)
     }

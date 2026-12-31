@@ -58,7 +58,7 @@ struct StartView: View {
                     Button("Open Report…") { session.chooseReport() }
                     Spacer()
                     Button(chosen.count > 1 ? String(localized: "Scan \(chosen.count) Locations") : String(localized: "Scan")) { start() }
-                        .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction).disabled(chosen.isEmpty)
+                        .glassButton(prominent: true).keyboardShortcut(.defaultAction).disabled(chosen.isEmpty)
                 }.controlSize(.large)
                 if !DiskAccess.shared.isGranted {
                     HStack(spacing: 10) {
@@ -179,7 +179,7 @@ struct ScanBar: View {
                     .help(session.paused ? "Resume" : "Pause")
                 Button("Stop and Show Results", systemImage: "stop.fill") { session.stop() }.help("Stop and keep what was found")
                 Button("Cancel", systemImage: "xmark") { session.discard() }.keyboardShortcut(.cancelAction).help("Cancel the scan")
-            }.labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+            }.labelStyle(.iconOnly).glassButton().buttonBorderShape(.circle).controlSize(.large)
         }
         .padding(.horizontal, 16).padding(.vertical, 11)
         .background(.quinary, in: .rect(cornerRadius: 16))

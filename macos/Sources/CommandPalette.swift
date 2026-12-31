@@ -253,7 +253,7 @@ enum PaletteEdge: CaseIterable {
 
     var across: CGFloat { self == .left || self == .bottomLeft ? -1 : self == .bottom ? 0 : 1 }
     var down: Bool { self != .left && self != .right }
-    var position: FrameResizePosition {
+    var position: PointerEdge {
         switch self { case .left: .leading; case .right: .trailing; case .bottom: .bottom; case .bottomLeft: .bottomLeading; case .bottomRight: .bottomTrailing }
     }
     var alignment: Alignment {
@@ -322,7 +322,7 @@ struct CommandPalette: View {
                     }
                 }
             }
-            .environment(\.layoutDirection, direction).frame(width: place.width).frame(height: fixed ? place.height : nil).clipShape(.rect(cornerRadius: 26)).background(.background.opacity(0.6), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).shadow(color: .black.opacity(0.18), radius: 30, y: 12)
+            .environment(\.layoutDirection, direction).frame(width: place.width).frame(height: fixed ? place.height : nil).clipShape(.rect(cornerRadius: 26)).background(.background.opacity(0.6), in: .rect(cornerRadius: 26)).glass(in: .rect(cornerRadius: 26)).shadow(color: .black.opacity(0.18), radius: 30, y: 12)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
             .overlay { ForEach(PaletteEdge.allCases, id: \.self) { handle($0, place, in: window) } }
             .padding(.leading, place.minX).padding(.top, place.minY).padding(.bottom, PalettePlace.margin)
@@ -354,7 +354,7 @@ struct CommandPalette: View {
         let corner = edge.down && edge.across != 0
         return Color.black.opacity(0.001)
             .frame(width: corner ? 20 : edge.across == 0 ? nil : 10, height: corner ? 20 : edge.across == 0 ? 10 : nil)
-            .contentShape(.rect).pointerStyle(.frameResize(position: edge.position))
+            .contentShape(.rect).resizePointer(edge.position)
             .onTapGesture(count: 2) { let first = PalettePlace.standard; (width, height, x, top) = (first.width, first.height, first.x, first.top) }
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in

@@ -15,6 +15,8 @@ final class Router {
     private var pending: [URL] = []
     // The next window that opens becomes a tab of this one.
     private weak var host: NSWindow?
+    // Scans for tabs and windows that are about to open.
+    private var ready: [UUID: KeptScans.Scan] = [:]
 
     var hasScans: Bool { sessions.contains { $0.phase == .ready && $0.tree?.isLocal == true } }
 
@@ -51,6 +53,16 @@ final class Router {
         host = front?.window
         openWindow?(ScanRequest(paths: paths))
     }
+
+    // A tab or window for a scan that is already there.
+    func show(_ scan: KeptScans.Scan, tab: Bool) {
+        let request = ScanRequest(paths: scan.paths)
+        ready[request.id] = scan
+        host = tab ? front?.window : nil
+        openWindow?(request)
+    }
+
+    func take(_ request: ScanRequest) -> KeptScans.Scan? { ready.removeValue(forKey: request.id) }
 
     func join(_ window: NSWindow) {
         guard let host, host !== window, host.isVisible, !host.styleMask.contains(.utilityWindow) else { return }
@@ -144,6 +156,8 @@ enum Main {
             NSAlert(error: error).runModal()
         }
         UserDefaults.standard.register(defaults: Preferences.defaults)
+        // Later versions have opensFresh.
+        if #unavailable(macOS 15) { UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows") }
         Background.quiet = CommandLine.arguments.contains("--background")
         if !Background.quiet, let status = CommandLineTool.run(Array(CommandLine.arguments.dropFirst())) { exit(status) }
         Localization.setDirection()
@@ -166,8 +180,7 @@ struct MacDirStatApp: App {
         }
         // High enough for New Scan with two disks and the note about Full Disk Access.
         .defaultSize(width: 1240, height: 900)
-        .restorationBehavior(.disabled)
-        .defaultLaunchBehavior(Background.quiet ? .suppressed : .automatic)
+        .opensFresh(suppressed: Background.quiet)
         // Folders from Finder go through the app delegate, so they don't open an extra window.
         .handlesExternalEvents(matching: [])
         .commands { AppCommands() }
@@ -177,15 +190,13 @@ struct MacDirStatApp: App {
 
         Window("Settings", id: "settings") { SettingsView().modifier(LanguageEnvironment()) }
             .defaultSize(width: 740, height: 620)
-            .restorationBehavior(.disabled)
-            .defaultLaunchBehavior(.suppressed)
+            .opensFresh(suppressed: true)
             .handlesExternalEvents(matching: [])
             .commandsRemoved()
 
         Window("About MacDirStat", id: "about") { AboutView().modifier(LanguageEnvironment()) }
             .windowResizability(.contentSize)
-            .restorationBehavior(.disabled)
-            .defaultLaunchBehavior(.suppressed)
+            .opensFresh(suppressed: true)
             .handlesExternalEvents(matching: [])
             .commandsRemoved()
     }
@@ -219,6 +230,8 @@ struct AppCommands: Commands {
         }
         CommandGroup(after: .newItem) {
             Button("New Tab") { Router.shared.openTab() }.keyboardShortcut("t")
+            Button("Open in New Tab") { if let session, let node = session.openable { session.openSeparately(node, tab: true) } }.disabled(session?.openable == nil)
+            Button("Open in New Window") { if let session, let node = session.openable { session.openSeparately(node, tab: false) } }.disabled(session?.openable == nil)
             Divider()
             Button("Scan MTP Device…") { session?.sheet = .device }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
             Button("Scan Server…") { session?.connection = nil; session?.sheet = .cloud }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
@@ -232,7 +245,7 @@ struct AppCommands: Commands {
             Divider()
             Button("Scan Again") { session?.rescan() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(session?.canRescan != true)
             if ScanCache.isOn { Button("Scan Everything Again") { session?.rescan(everything: true) }.keyboardShortcut("r", modifiers: [.command, .shift, .option]).disabled(session?.canRescan != true) }
-            Button("Refresh Selection") { if let session { session.refresh(session.real) } }.keyboardShortcut("r").disabled(session?.canChange != true || session?.selection.isEmpty != false)
+            Button("Scan Selection Again") { if let session { session.refresh(session.real) } }.keyboardShortcut("r").disabled(session?.canChange != true || session?.selection.isEmpty != false)
         }
         CommandGroup(after: .pasteboard) {
             Button("Copy Path") { session?.copyPaths() }.keyboardShortcut("c", modifiers: [.command, .option]).disabled(session?.real.isEmpty != false)

@@ -12,7 +12,8 @@ final class KeptScans {
     struct Scan {
         let paths: [String]
         let tree: FileTree
-        let options: ScanOptions
+        // Nil when parts of the scan follow other settings.
+        let options: ScanOptions?
         // The settings that the sizes in the tree follow.
         let measure: [Bool]
         let started: Date

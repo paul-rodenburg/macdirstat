@@ -39,6 +39,9 @@ struct MacRelease: Decodable, Identifiable {
     static var current: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0.0.0" }
     static func older(_ first: String, _ second: String) -> Bool { first.compare(second, options: .numeric) == .orderedAscending }
 
+    // Versions before 1.3 need macOS 26.
+    static func runs(_ build: String, on system: Int) -> Bool { system >= 26 || !older(build, "1.3.0") }
+
     // Newest first. Releases that only contain Windows files are left out.
     static func parse(_ data: Data, prereleases: Bool) throws -> (releases: [MacRelease], count: Int) {
         let all = try JSONDecoder().decode([MacRelease].self, from: data)
@@ -117,7 +120,10 @@ struct VersionBrowser: View {
     @State private var task: Task<Void, Never>?
     @State private var confirmFresh = false
 
-    private var earlier: [MacRelease] { versions.filter { $0.build.map { MacRelease.older($0, MacRelease.current) } == true } }
+    private var earlier: [MacRelease] {
+        let system = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        return versions.filter { $0.build.map { MacRelease.older($0, MacRelease.current) && MacRelease.runs($0, on: system) } == true }
+    }
     private var selected: MacRelease? { versions.first { $0.id == selection } }
     private var busy: Bool { task != nil || loading }
     private var blocked: Bool { DeletionQueue.shared.running || updates.pendingInstall }

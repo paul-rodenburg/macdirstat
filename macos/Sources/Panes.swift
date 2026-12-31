@@ -86,7 +86,7 @@ struct PaneView: View {
             HStack {
                 Text(text).foregroundStyle(.secondary).lineLimit(1).frame(minWidth: 0, alignment: .leading)
                 Spacer(minLength: 8)
-                Menu("More Options…", systemImage: "ellipsis") { actions() }.labelStyle(.iconOnly).menuIndicator(.hidden).buttonStyle(.glass).buttonBorderShape(.circle).fixedSize()
+                Menu("More Options…", systemImage: "ellipsis") { actions() }.labelStyle(.iconOnly).menuIndicator(.hidden).glassButton().buttonBorderShape(.circle).fixedSize()
             }
         }.padding(.horizontal, 16).padding(.vertical, 8)
     }
@@ -277,7 +277,7 @@ struct ChangesView: View {
                         }
                     }
                     watcher.clear()
-                    session.refresh(nodes)
+                    session.reload(nodes)
                 }.disabled(watcher.changes.isEmpty || !session.canChange)
                 Button(watcher.running ? String(localized: "Stop") : String(localized: "Start Watching")) {
                     if watcher.running { watcher.stop() } else { watcher.start(session.tree?.roots.map(\.name) ?? []) }
@@ -374,7 +374,7 @@ struct InspectorView: View {
         .onChange(of: categories) { highlight = nil }
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom) {
-            if highlight != nil { Button("Show All Types") { highlight = nil }.buttonStyle(.glass).padding(10) }
+            if highlight != nil { Button("Show All Types") { highlight = nil }.glassButton().padding(10) }
         }
         .help("Select a type to highlight it in the graph")
     }

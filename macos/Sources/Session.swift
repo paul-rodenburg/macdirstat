@@ -131,6 +131,9 @@ final class Session {
     @ObservationIgnored private var searchWhenDone = false
     // The settings of this scan, or nil when parts of it follow other ones.
     @ObservationIgnored private var options: ScanOptions?
+    // The folders of this scan that are being read again.
+    private(set) var rescanned: [Node] = []
+    @ObservationIgnored private var goesBack = false
     // This scan was closed before and opened again.
     private(set) var reopened = false
     // Scans the same server again.
@@ -161,8 +164,13 @@ final class Session {
     // Opens a scan that was closed a while ago, or scans the locations if there is none.
     func reopen(_ paths: [String]) {
         guard phase != .scanning, activity == nil else { return }
-        guard let kept = KeptScans.shared.take(paths) else { return scan(paths) }
+        if let kept = KeptScans.shared.take(paths) { show(kept) } else { scan(paths) }
+    }
+
+    // Shows a scan that was made before, or a part of one.
+    func show(_ kept: KeptScans.Scan) {
         close()
+        let paths = kept.paths
         targets = paths
         (options, started, duration, isCloudFolder, reopened) = (kept.options, kept.started, kept.duration, kept.isCloudFolder, true)
         let known = Set(kept.earlier.map(\.date))
@@ -172,6 +180,38 @@ final class Session {
         if kept.measure != measure { withLargeStack { kept.tree.recompute(logical: self.logical, free: Preferences.free, unknown: Preferences.unknown) } }
         Recents.shared.add(paths)
         show(kept.tree)
+    }
+
+    // The selected folder, if it can get a tab or window of its own.
+    var openable: Node? {
+        guard idle, tool == nil, let tree, tree.isLocal, real.count == 1, let node = real.first, !node.isLeaf, node !== tree.root else { return nil }
+        return node
+    }
+
+    // The new tab or window gets a copy of what this scan knows about the folder, so nothing is read again.
+    func openSeparately(_ node: Node, tab: Bool) {
+        guard idle, let tree, tree.isLocal, !node.isLeaf, node.isInside(tree.root) else { return }
+        let path = node.path
+        // This scan doesn’t have the contents of these folders, or only as one item.
+        if !node.flags.isDisjoint(with: [.sealed, .skippedMount]) || path == "/System/Volumes" || path.hasPrefix("/System/Volumes/") {
+            return tab ? Router.shared.openTab([path]) : Router.shared.scan([path], newWindow: true)
+        }
+        let isCloud = Self.isCloud([path]), measure = [isCloud || Preferences.logical, Preferences.free, Preferences.unknown]
+        let (options, started, duration) = (options, started, duration), box = UncheckedBox(tree), chosen = UncheckedBox(node)
+        func copy() -> FileTree {
+            var part: FileTree!
+            withLargeStack {
+                part = box.value!.part(chosen.value!)
+                part.recompute(logical: measure[0], free: measure[1], unknown: measure[2])
+            }
+            return part
+        }
+        func open(_ part: FileTree) {
+            Router.shared.show(.init(paths: [path], tree: part, options: options, measure: measure, started: started, duration: duration, isCloudFolder: isCloud, earlier: History.entries([path]),
+                                     duplicates: nil, folders: nil, unused: nil, used: [:], findings: nil), tab: tab)
+        }
+        // Copying millions of items takes a moment.
+        if node.items < 200_000 { open(copy()) } else { analyze(String(localized: "Opening folder"), { _, _ in copy() }) { open($0) } }
     }
 
     private var measure: [Bool] { [logical, Preferences.free, Preferences.unknown] }
@@ -362,8 +402,10 @@ final class Session {
     // Keeps the items that were found.
     func stop() { scanner?.stop() }
 
+    // What was there before comes back when folders are only read again.
     func discard() {
         scanner?.stop()
+        guard rescanned.isEmpty else { return goesBack = true }
         close(keep: false)
     }
 
@@ -373,7 +415,7 @@ final class Session {
                                        duplicates: allDuplicates, folders: allFolders, photos: allPhotos, unused: allUnused, used: used, findings: findings, gone: gone, stale: stale))
             self.tree = nil
         }
-        (options, reopened) = (nil, false)
+        (options, reopened, rescanned, goesBack) = (nil, false, [], false)
         activity?.progress?.cancel()
         scanner = nil
         watcher.stop()
@@ -394,8 +436,8 @@ final class Session {
     }
 
     // Freeing millions of items takes a moment, so do it away from the main thread. Views let go of the scan first.
-    static func release(_ tree: FileTree) {
-        let box = UncheckedBox(tree)
+    static func release<T>(_ items: T) {
+        let box = UncheckedBox(items)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             DispatchQueue.global(qos: .utility).async { withLargeStack { box.clear() } }
         }
@@ -472,7 +514,81 @@ final class Session {
         scan(paths, everything: everything)
     }
 
+    // Reads folders again like a new scan does, with its progress and with sizes that grow in the list.
     func refresh(_ nodes: [Node]) {
+        guard canChange, let tree else { return }
+        var unique = [ObjectIdentifier: Node]()
+        for node in nodes {
+            // Only folders can be read, so a file follows the folder around it.
+            guard let folder = node.isLeaf ? node.parent : node else { continue }
+            for item in folder.kind == .computer ? folder.children : [folder] { unique[ObjectIdentifier(item)] = item }
+        }
+        let folders = Cleanup.outermost(Array(unique.values)).filter(\.isAlive), paths = folders.map(\.path)
+        guard !folders.isEmpty else { return }
+        let whole = tree.roots.allSatisfy { root in folders.contains { $0 === root } }, wholeDisk = tree.roots.contains { $0.name == "/" }
+        let options = ScanOptions.current(), locations = tree.roots.map(\.name), begin = Date(), logical = logical
+        let origin = whole && ScanCache.isOn ? ScanOrigin(locations, options) : nil
+        let scanner = Scanner(paths, options: options, wholeDisk: wholeDisk, part: true)
+        self.scanner = scanner
+        if pane != .files || tool != nil {
+            pane = .files
+            selection = folders
+        }
+        (rescanned, goesBack, searchWhenDone, paused, scanFraction, progress, hover) = (folders, false, false, false, 0, ScanProgress(), nil)
+        let spaces = folders.map { $0.kind == .volume ? Volumes.space($0.path) : nil }
+        expected = !whole || spaces.contains { $0 == nil } ? nil : spaces.total { $0!.total - $0!.free }
+        phase = .scanning
+        Task {
+            let found = await Task.detached(priority: .userInitiated) {
+                paths.map { path -> stat? in var info = stat(); return stat(path, &info) == 0 ? info : nil }
+            }.value
+            guard self.scanner === scanner, self.tree === tree else { return }
+            let all = Array(zip(folders, found))
+            let there = all.compactMap { node, info in info.map { (node: node, info: $0) } }
+            // A scan always keeps its own locations, also when they are gone.
+            if !goesBack { tree.remove(all.filter { $1 == nil && !$0.flags.contains(.root) }.map(\.0)) }
+            if !there.isEmpty, !goesBack {
+                scanner.start(tree, again: there, logical: logical)
+                revision += 1
+                follow(scanner, tree)
+                let spaces = await Task.detached(priority: .userInitiated) { scanner.wait() }.value
+                guard self.scanner === scanner, self.tree === tree else { return }
+                let keeping = !goesBack
+                withLargeStack { scanner.finishAgain(tree, spaces, keeping: keeping, logical: self.logical, free: Preferences.free, unknown: Preferences.unknown) }
+                if keeping {
+                    if scanner.isStopped { tree.incomplete = true } else { scanFraction = 1 }
+                    progress = scanner.progress
+                    if whole, there.count == folders.count {
+                        (tree.scanned, tree.origin, tree.incomplete) = (Date(), scanner.isStopped ? nil : origin, scanner.isStopped)
+                        (self.options, started, duration, reopened) = (options, begin, Date().timeIntervalSince(begin), false)
+                        await save(tree, locations)
+                        guard self.scanner === scanner, self.tree === tree else { return }
+                        KeptScans.shared.forget(locations)
+                        keep(tree, locations)
+                    } else {
+                        // A tree with parts that follow other settings can't be the start of a quick rescan.
+                        if tree.origin?.options != options { tree.origin = nil }
+                        if self.options != options { self.options = nil }
+                    }
+                }
+            } else { withLargeStack { tree.recompute(logical: self.logical, free: Preferences.free, unknown: Preferences.unknown) } }
+            let read = whole && !goesBack
+            self.scanner = nil
+            (rescanned, goesBack, phase) = ([], false, .ready)
+            if read {
+                // Nothing may keep items that aren't in the scan anymore, because they take as much memory as the scan.
+                (duplicates, duplicateFolders, similarPhotos, results, findings, unused, used, comparison) = (nil, nil, nil, nil, nil, nil, [:], nil)
+                forgetFound()
+            }
+            updated()
+            if read { Self.release(tree.takeRemoved()) }
+            settle()
+            if searchWhenDone { search(query) }
+        }
+    }
+
+    // Reads folders again without leaving the view.
+    func reload(_ nodes: [Node]) {
         guard canChange else { return }
         let folders = nodes.compactMap { $0.isLeaf ? $0.parent : $0 }
         update(folders.map(\.path), title: String(localized: "Refreshing"), removing: [])
@@ -780,7 +896,7 @@ final class Session {
         guard let tree, idle else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText, .json]
-        panel.showsContentTypes = true
+        panel.offerFormats()
         panel.nameFieldStringValue = switch report {
         case .scan: "\(title) scan"
         case .duplicates: "\(title) duplicates"

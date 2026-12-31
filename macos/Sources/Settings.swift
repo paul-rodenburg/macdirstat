@@ -163,7 +163,7 @@ private struct SettingsIcon: View {
     let tab: SettingsTab
     var size = 20.0
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.25, style: .continuous).fill(LinearGradient(colors: [tab.color.mix(with: .white, by: 0.1), tab.color], startPoint: .top, endPoint: .bottom))
+        RoundedRectangle(cornerRadius: size * 0.25, style: .continuous).fill(LinearGradient(colors: [tab.color.lighter, tab.color], startPoint: .top, endPoint: .bottom))
             .overlay { Image(systemName: tab.icon).resizable().fontWeight(.medium).scaledToFit().frame(width: size * tab.fill, height: size * tab.fill).foregroundStyle(.white) }
             .frame(width: size, height: size)
             .shadow(color: .black.opacity(0.22), radius: size * 0.03, y: size * 0.02)
@@ -239,7 +239,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle(Localization.text(navigation.tab.rawValue))
-            .toolbar(removing: scrolled ? nil : .title)
+            .hidesTitle(!scrolled)
             .toolbar {
                 ToolbarItemGroup(placement: .navigation) {
                     // The toolbar keeps the direction that the app started with.
@@ -296,7 +296,7 @@ struct SettingsView: View {
                 } label: {
                     if option { Text("What’s New in MacDirStat \(News.all.last!.version)") } else { Text("Welcome to MacDirStat") }
                 }
-                .onModifierKeysChanged(mask: .option) { option = $1.contains(.option) }
+                .onOptionKey { option = $0 }
                 .setting("Welcome to MacDirStat")
             }
             Section("Sizes") {

@@ -474,7 +474,7 @@ struct DeletionQueueView: View {
                 }.fixedSize()
                 Button("Remove from Queue") { queue.remove(selection); selection = [] }
                     .disabled(!review.contains { selection.contains($0.id) })
-                Button("Start Deletion…") { start(review) }.buttonStyle(.glassProminent)
+                Button("Start Deletion…") { start(review) }.glassButton(prominent: true)
             }.padding(.horizontal, 16).padding(.vertical, 8)
             if let result = queue.reclaim, let text = shared(result) {
                 Label(text, systemImage: "square.on.square").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -5,9 +5,10 @@
 ### New
 
 - Command Palette: press ⌘K to go to any command, setting, scan, folder or file. Drag its top row to move it, or an edge to resize it
-- Tabs: press ⌘T to keep several scans in one window, or choose Scan in New Tab for a folder
+- Tabs: press ⌘T or click + in the toolbar to keep several scans in one window. Right-click a folder and choose Open in New Tab or Open in New Window to see it on its own, without another scan
 - Duplicates can also find photos that look nearly the same, such as bursts, edited versions and other sizes
 - See Finder tags in the lists, change them from the menu of an item and search for them
+- MacDirStat now also runs on macOS 14 and 15, with a design that fits those versions
 
 ### Improved
 

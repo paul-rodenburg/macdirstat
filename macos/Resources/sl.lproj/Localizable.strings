@@ -264,7 +264,7 @@
 "Save Scan Report…" = "Shrani poročilo o pregledu …";
 "Save Duplicates Report…" = "Shrani poročilo o dvojnikih …";
 "Save Permissions Report…" = "Shrani poročilo o dovoljenjih …";
-"Refresh Selection" = "Osveži izbor";
+"Scan Selection Again" = "Znova preglej izbor";
 "Copy Path" = "Kopiraj pot";
 "Show" = "Prikaži";
 "Select Parent" = "Izberi nadrejeno mapo";
@@ -292,7 +292,6 @@
 "Sparkle License" = "Licenca Sparkle";
 "Source Code" = "Izvorna koda";
 "Show in All Files" = "Prikaži v pogledu Vse datoteke";
-"Scan in New Window" = "Preglej v novem oknu";
 "Exclude from Scans" = "Izključi iz pregledov";
 "Share Storage with Clones…" = "Združi shrambo s kloni …";
 "More Cleanups" = "Več čiščenj";
@@ -815,7 +814,7 @@
 "Files and folders you delete in MacDirStat appear here until you quit the app." = "Datoteke in mape, ki jih izbrišete v aplikaciji MacDirStat, so tukaj prikazane do izhoda iz aplikacije.";
 "Restored" = "Obnovljeno";
 "New Tab" = "Nov zavihek";
-"Scan in New Tab" = "Preglej v novem zavihku";
+"Open in New Tab" = "Odpri v novem zavihku";
 "Command Palette" = "Paleta ukazov";
 "Search commands, settings and files" = "Išči ukaze, nastavitve in datoteke";
 "No results" = "Ni zadetkov";
@@ -837,3 +836,15 @@
 "Finds photos that look nearly the same. They are compared on this Mac. Photos in a photo library, inside apps or only in the cloud are left out." = "Poišče fotografije, ki so videti skoraj enake. Primerjajo se v tem Macu. Fotografije v knjižnici fotografij, v aplikacijah ali samo v oblaku so izpuščene.";
 "Find Similar Photos" = "Poišči podobne fotografije";
 "Command Palette…" = "Paleta ukazov …";
+"Tabs" = "Zavihki";
+"Less Memory" = "Manj pomnilnika";
+"Press ⌘K to find any command, setting, scan, folder or file." = "Pritisnite ⌘K, da poiščete kateri koli ukaz, nastavitev, pregled, mapo ali datoteko.";
+"Press ⌘T to keep several scans in one window." = "Pritisnite ⌘T, da imate več pregledov v enem oknu.";
+"Find photos that look nearly the same, such as bursts, edited versions and other sizes." = "Poiščite fotografije, ki so skoraj enake, na primer rafale, urejene različice in druge velikosti.";
+"See Finder tags in the lists, change them and search for them." = "Oglejte si oznake Finderja na seznamih, jih spreminjajte in iščite po njih.";
+"Large scans use about a fifth less memory, and more scans stay open." = "Veliki pregledi porabijo približno petino manj pomnilnika, več pregledov pa ostane odprtih.";
+"After this update, turn it on one last time. It then stays on after future updates." = "Po tej posodobitvi ga vklopite še zadnjič. Nato ostane vklopljen tudi po prihodnjih posodobitvah.";
+"File Format:" = "Oblika datoteke:";
+"Open a new tab (⌘T)" = "Odpri nov zavihek (⌘T)";
+"Opening folder" = "Odpiranje mape";
+"Open in New Window" = "Odpri v novem oknu";

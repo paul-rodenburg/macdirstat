@@ -14,10 +14,10 @@ struct StartPage<Options: View>: View {
     @ViewBuilder let options: Options
 
     var body: some View {
-        ScrollView {
+        CenteredScroll {
             VStack(spacing: 22) {
                 Image(systemName: icon).font(.system(size: 52, weight: .medium)).foregroundStyle(.white).frame(width: 120, height: 120)
-                    .glassEffect(.regular.tint(.accentColor), in: .rect(cornerRadius: 34)).accessibilityHidden(true)
+                    .glass(tint: .accentColor, in: .rect(cornerRadius: 34)).accessibilityHidden(true)
                 VStack(spacing: 8) {
                     Text(title).font(.largeTitle.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
                     Text(text).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
@@ -27,11 +27,10 @@ struct StartPage<Options: View>: View {
                 if let button {
                     Button(action: start) {
                         Label(button, systemImage: buttonIcon).font(.title3.weight(.semibold)).padding(.horizontal, 22).padding(.vertical, 5)
-                    }.buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.extraLarge).keyboardShortcut(.defaultAction).disabled(!enabled)
+                    }.glassButton(prominent: true).buttonBorderShape(.capsule).controlSize(.extraLarge).keyboardShortcut(.defaultAction).disabled(!enabled)
                 }
             }.padding(24).frame(maxWidth: .infinity)
         }
-        .defaultScrollAnchor(.center, for: .alignment).scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -127,7 +126,7 @@ struct OptionsButton<Content: View>: View {
         Button { open.toggle() } label: {
             Label { ZStack { Text(all.widest).hidden(); Text(summary) }.lineLimit(1).monospacedDigit() } icon: { Image(systemName: "slider.horizontal.3") }
         }
-            .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large).fixedSize()
+            .glassButton().buttonBorderShape(.capsule).controlSize(.large).fixedSize()
             .accessibilityLabel("Options").accessibilityValue(summary)
             .popover(isPresented: $open, arrowEdge: .bottom) { VStack(spacing: 18) { content }.padding(20).frame(width: 330).modifier(LanguageEnvironment()) }
     }
@@ -146,7 +145,7 @@ struct GlassSearchField: View {
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain).accessibilityLabel("Clear")
             }
-        }.padding(.horizontal, 10).frame(height: height).glassEffect(.regular.interactive(), in: .capsule)
+        }.padding(.horizontal, 10).frame(height: height).glass(interactive: true, in: .capsule)
     }
 }
 
@@ -168,7 +167,7 @@ struct GlassSwitch<Value: Hashable>: View {
                 Text(item.name).fontWeight(.medium).foregroundStyle(chosen ? .white : .primary).lineLimit(1).padding(.horizontal, padding).frame(height: 32)
                     .background {
                         if chosen {
-                            Color.clear.glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
+                            Color.clear.glass(tint: .accentColor, interactive: true, in: .capsule)
                                 .scaleEffect(dragging ? 1.12 : 1).matchedGeometryEffect(id: "selection", in: space)
                         }
                     }

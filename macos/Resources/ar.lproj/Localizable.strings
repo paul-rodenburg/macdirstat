@@ -264,7 +264,7 @@
 "Save Scan Report…" = "حفظ تقرير الفحص…";
 "Save Duplicates Report…" = "حفظ تقرير الملفات المكررة…";
 "Save Permissions Report…" = "حفظ تقرير الأذونات…";
-"Refresh Selection" = "تحديث التحديد";
+"Scan Selection Again" = "إعادة فحص التحديد";
 "Copy Path" = "نسخ المسار";
 "Show" = "إظهار";
 "Select Parent" = "تحديد المجلد الأصل";
@@ -292,7 +292,6 @@
 "Sparkle License" = "ترخيص Sparkle";
 "Source Code" = "الكود المصدري";
 "Show in All Files" = "إظهار في كل الملفات";
-"Scan in New Window" = "فحص في نافذة جديدة";
 "Exclude from Scans" = "استبعاد من عمليات الفحص";
 "Share Storage with Clones…" = "مشاركة مساحة التخزين بالاستنساخ…";
 "More Cleanups" = "المزيد من عمليات التنظيف";
@@ -823,7 +822,7 @@
 "Files and folders you delete in MacDirStat appear here until you quit the app." = "تظهر هنا الملفات والمجلدات التي تحذفها في MacDirStat حتى تنهي التطبيق.";
 "Restored" = "تمت الاستعادة";
 "New Tab" = "لسان جديد";
-"Scan in New Tab" = "فحص في لسان جديد";
+"Open in New Tab" = "فتح في لسان جديد";
 "Command Palette" = "لوحة الأوامر";
 "Search commands, settings and files" = "ابحث في الأوامر والإعدادات والملفات";
 "No results" = "لا توجد نتائج";
@@ -845,3 +844,15 @@
 "Finds photos that look nearly the same. They are compared on this Mac. Photos in a photo library, inside apps or only in the cloud are left out." = "يعثر على الصور التي تبدو متطابقة تقريبًا. تتم المقارنة على هذا الـ Mac. تُستثنى الصور الموجودة في مكتبة صور أو داخل التطبيقات أو في السحابة فقط.";
 "Find Similar Photos" = "البحث عن صور متشابهة";
 "Command Palette…" = "لوحة الأوامر…";
+"Tabs" = "علامات التبويب";
+"Less Memory" = "ذاكرة أقل";
+"Press ⌘K to find any command, setting, scan, folder or file." = "اضغط على ⌘K للعثور على أي أمر أو إعداد أو فحص أو مجلد أو ملف.";
+"Press ⌘T to keep several scans in one window." = "اضغط على ⌘T لإبقاء عدة فحوصات في نافذة واحدة.";
+"Find photos that look nearly the same, such as bursts, edited versions and other sizes." = "اعثر على الصور المتطابقة تقريبًا، مثل اللقطات المتتابعة والنسخ المعدّلة والأحجام الأخرى.";
+"See Finder tags in the lists, change them and search for them." = "اعرض علامات Finder في القوائم وغيّرها وابحث عنها.";
+"Large scans use about a fifth less memory, and more scans stay open." = "تستخدم الفحوصات الكبيرة ذاكرة أقل بنحو الخُمس، ويبقى عدد أكبر من الفحوصات مفتوحًا.";
+"After this update, turn it on one last time. It then stays on after future updates." = "بعد هذا التحديث، فعّله مرة أخيرة. وسيبقى مفعّلًا بعد التحديثات القادمة.";
+"File Format:" = "تنسيق الملف:";
+"Open a new tab (⌘T)" = "فتح لسان جديد (⌘T)";
+"Opening folder" = "جارٍ فتح المجلد";
+"Open in New Window" = "فتح في نافذة جديدة";

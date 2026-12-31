@@ -46,9 +46,10 @@ enum ItemMenu {
         }
         menu.addItem(.separator())
         if live, real.count == 1, let node = real.first, !node.isLeaf {
-            add(String(localized: "Scan in New Tab")) { Router.shared.openTab([node.path]) }
-            add(String(localized: "Scan in New Window")) { Router.shared.scan([node.path], newWindow: true) }
+            add(String(localized: "Open in New Tab"), enabled: session.openable === node) { session.openSeparately(node, tab: true) }
+            add(String(localized: "Open in New Window"), enabled: session.openable === node) { session.openSeparately(node, tab: false) }
         }
+        add(String(localized: "Scan Again"), enabled: session.canChange && live) { session.refresh(real) }
         let taggable = session.tree?.isLocal == true ? session.editable : []
         if !taggable.isEmpty {
             let child = submenu(String(localized: "Finder Tags")), read = taggable.prefix(200).map { FinderTags.read($0.path) }
@@ -62,7 +63,6 @@ enum ItemMenu {
             child.addItem(.separator())
             add(String(localized: "New Tag…"), to: child) { if let name = SavedSearches.askName("", title: String(localized: "Name of the tag")) { session.setTag(name, true) } }
         }
-        add(String(localized: "Refresh"), enabled: session.canChange && live) { session.refresh(real) }
         add(String(localized: "Exclude from Scans"), enabled: session.canChange && live) { session.exclude() }
         let folders = session.protectable.map(\.path), known = ProtectedFolders.list()
         if !folders.isEmpty {

@@ -10,7 +10,7 @@
     <key>CFBundlePackageType</key><string>XPC!</string>
     <key>CFBundleShortVersionString</key><string>0.0</string>
     <key>CFBundleVersion</key><string>0.0.0</string>
-    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSExtension</key><dict>
         <key>NSExtensionPointIdentifier</key><string>com.apple.FinderSync</string>
         <key>NSExtensionPrincipalClass</key><string>FinderMenu</string>

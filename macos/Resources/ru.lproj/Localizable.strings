@@ -264,7 +264,7 @@
 "Save Scan Report…" = "Сохранить отчет о сканировании…";
 "Save Duplicates Report…" = "Сохранить отчет о дубликатах…";
 "Save Permissions Report…" = "Сохранить отчет о правах доступа…";
-"Refresh Selection" = "Обновить выбранное";
+"Scan Selection Again" = "Сканировать выбранное снова";
 "Copy Path" = "Скопировать путь";
 "Show" = "Показать";
 "Select Parent" = "Выбрать родительскую папку";
@@ -292,7 +292,6 @@
 "Sparkle License" = "Лицензия Sparkle";
 "Source Code" = "Исходный код";
 "Show in All Files" = "Показать во всех файлах";
-"Scan in New Window" = "Сканировать в новом окне";
 "Exclude from Scans" = "Исключить из сканирования";
 "Share Storage with Clones…" = "Объединить хранение с помощью клонов…";
 "More Cleanups" = "Другие способы очистки";
@@ -807,7 +806,7 @@
 "Files and folders you delete in MacDirStat appear here until you quit the app." = "Файлы и папки, удалённые в MacDirStat, отображаются здесь до выхода из приложения.";
 "Restored" = "Восстановлено";
 "New Tab" = "Новая вкладка";
-"Scan in New Tab" = "Сканировать в новой вкладке";
+"Open in New Tab" = "Открыть в новой вкладке";
 "Command Palette" = "Палитра команд";
 "Search commands, settings and files" = "Поиск команд, настроек и файлов";
 "No results" = "Нет результатов";
@@ -829,3 +828,15 @@
 "Finds photos that look nearly the same. They are compared on this Mac. Photos in a photo library, inside apps or only in the cloud are left out." = "Находит фото, которые выглядят почти одинаково. Они сравниваются на этом Mac. Фото из медиатеки, внутри приложений или только в облаке пропускаются.";
 "Find Similar Photos" = "Поиск похожих фото";
 "Command Palette…" = "Палитра команд…";
+"Tabs" = "Вкладки";
+"Less Memory" = "Меньше памяти";
+"Press ⌘K to find any command, setting, scan, folder or file." = "Нажмите ⌘K, чтобы найти любую команду, настройку, сканирование, папку или файл.";
+"Press ⌘T to keep several scans in one window." = "Нажмите ⌘T, чтобы держать несколько сканирований в одном окне.";
+"Find photos that look nearly the same, such as bursts, edited versions and other sizes." = "Находите почти одинаковые фото: серии, отредактированные версии и другие размеры.";
+"See Finder tags in the lists, change them and search for them." = "Просматривайте теги Finder в списках, меняйте их и ищите по ним.";
+"Large scans use about a fifth less memory, and more scans stay open." = "Большие сканирования занимают примерно на пятую часть меньше памяти, и больше сканирований остаётся открытыми.";
+"After this update, turn it on one last time. It then stays on after future updates." = "После этого обновления включите его в последний раз. Затем он останется включённым после следующих обновлений.";
+"File Format:" = "Формат файла:";
+"Open a new tab (⌘T)" = "Открыть новую вкладку (⌘T)";
+"Opening folder" = "Открытие папки";
+"Open in New Window" = "Открыть в новом окне";

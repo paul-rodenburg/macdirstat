@@ -194,6 +194,23 @@ final class Scanner: @unchecked Sendable {
         return (ready, extensionNames, links, blocks)
     }
 
+    // Reads folders of a scan again while the tree shows what is found. Call advance() to fill it, wait() until the end and then finishAgain().
+    func start(_ tree: FileTree, again folders: [(node: Node, info: stat)], logical: Bool) {
+        self.logical = logical
+        extensionNames = tree.extensions
+        extensionIDs = Dictionary(tree.extensions.enumerated().map { ($1, Int32($0)) }, uniquingKeysWith: { first, _ in first })
+        tree.beginReading(again: folders, sealed: options.sealed, logical: logical)
+        jobs = folders.map { Job(node: $0.node, path: $0.node.path, sealed: $0.node.flags.contains(.sealed)) }
+        startThreads()
+    }
+
+    func finishAgain(_ tree: FileTree, _ spaces: [String: VolumeSpace], keeping: Bool, logical: Bool, free: Bool, unknown: Bool) {
+        if keeping { advance(tree, logical: logical) }
+        tree.endReading(keeping: keeping, links: links, blocks: blocks)
+        if keeping { for node in tree.roots { if let space = spaces[node.name] { tree.spaces[ObjectIdentifier(node)] = space } } }
+        tree.recompute(logical: logical, free: free, unknown: unknown)
+    }
+
     static func identity(_ inode: UInt64) -> Int32 { Int32(truncatingIfNeeded: inode ^ inode >> 32) }
 
     private func startThreads() {

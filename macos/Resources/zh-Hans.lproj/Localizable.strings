@@ -264,7 +264,7 @@
 "Save Scan Report…" = "存储扫描报告…";
 "Save Duplicates Report…" = "存储重复文件报告…";
 "Save Permissions Report…" = "存储权限报告…";
-"Refresh Selection" = "刷新所选项";
+"Scan Selection Again" = "重新扫描所选项";
 "Copy Path" = "拷贝路径";
 "Show" = "显示";
 "Select Parent" = "选择上层文件夹";
@@ -292,7 +292,6 @@
 "Sparkle License" = "Sparkle许可证";
 "Source Code" = "源代码";
 "Show in All Files" = "在“所有文件”中显示";
-"Scan in New Window" = "在新窗口中扫描";
 "Exclude from Scans" = "从扫描中排除";
 "Share Storage with Clones…" = "通过克隆共享储存空间…";
 "More Cleanups" = "更多清理";
@@ -799,7 +798,7 @@
 "Files and folders you delete in MacDirStat appear here until you quit the app." = "你在 MacDirStat 中删除的文件和文件夹会显示在这里，直到你退出应用。";
 "Restored" = "已恢复";
 "New Tab" = "新建标签页";
-"Scan in New Tab" = "在新标签页中扫描";
+"Open in New Tab" = "在新标签页中打开";
 "Command Palette" = "命令面板";
 "Search commands, settings and files" = "搜索命令、设置和文件";
 "No results" = "无结果";
@@ -821,3 +820,15 @@
 "Finds photos that look nearly the same. They are compared on this Mac. Photos in a photo library, inside apps or only in the cloud are left out." = "查找看起来几乎相同的照片。比较在这台 Mac 上进行。照片图库中、App 内或仅在云端的照片会被排除。";
 "Find Similar Photos" = "查找相似照片";
 "Command Palette…" = "命令面板…";
+"Tabs" = "标签页";
+"Less Memory" = "占用更少内存";
+"Press ⌘K to find any command, setting, scan, folder or file." = "按 ⌘K 查找任何命令、设置、扫描、文件夹或文件。";
+"Press ⌘T to keep several scans in one window." = "按 ⌘T 在一个窗口中保留多个扫描。";
+"Find photos that look nearly the same, such as bursts, edited versions and other sizes." = "查找看起来几乎相同的照片，例如连拍、编辑过的版本和其他尺寸。";
+"See Finder tags in the lists, change them and search for them." = "在列表中查看、更改和搜索“访达”标签。";
+"Large scans use about a fifth less memory, and more scans stay open." = "大型扫描占用的内存减少约五分之一，并可同时保留更多扫描。";
+"After this update, turn it on one last time. It then stays on after future updates." = "此次更新后，请最后一次开启。之后的更新会保持开启。";
+"File Format:" = "文件格式：";
+"Open a new tab (⌘T)" = "打开新标签页（⌘T）";
+"Opening folder" = "正在打开文件夹";
+"Open in New Window" = "在新窗口中打开";

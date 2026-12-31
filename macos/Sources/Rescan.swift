@@ -29,6 +29,16 @@ struct ScanOrigin: Codable, Equatable {
         self.disks = disks
     }
 
+    // The same moment for a folder inside the scan.
+    func part(_ path: String) -> ScanOrigin? {
+        guard let now = ScanOrigin([path], options) else { return nil }
+        return ScanOrigin(event: event, options: options, system: system, disks: now.disks, date: date)
+    }
+
+    private init(event: UInt64, options: ScanOptions, system: String, disks: [String: String], date: Date) {
+        (self.event, self.options, self.system, self.disks, self.date) = (event, options, system, disks, date)
+    }
+
     // A list goes back a limited time, and the few changes that it misses add up.
     func isUsable(_ now: ScanOrigin) -> Bool {
         options == now.options && system == now.system && disks == now.disks && event <= now.event && now.date.timeIntervalSince(date) < 14 * 86_400 && now.date >= date

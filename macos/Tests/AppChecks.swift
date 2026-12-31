@@ -111,6 +111,7 @@ import SwiftUI
         }
         let skipped = notes(false, "1.8.0", "1.10.1").map { $0.replacing(/\n+/, with: "\n") }
         check(skipped == ["1.10.1=- Ten one", "1.10=- Ten", "1.9=### New\n- Nine"], "notes \(skipped)")
+        check(!MacRelease.runs("1.2.0", on: 14) && !MacRelease.runs("1.0.0", on: 15) && MacRelease.runs("1.3.0", on: 14) && MacRelease.runs("1.10.0", on: 14) && MacRelease.runs("1.0.0", on: 26), "older versions need macOS 26")
         check(notes(true, "1.10.1", "1.11.0") == ["1.11=Beta"] && notes(false, "1.8.0", "1.9.0").count == 1 && notes(false, "1.10.1", "1.10.1").isEmpty, "notes of the right versions")
 
         // Refreshing the scanned folder itself replaces the whole scan. Nothing may still use the old one.
@@ -124,8 +125,9 @@ import SwiftUI
         first.zoom = first.selection[0].parent
         let old = first.tree!.root, chosen = Set(first.selection.map(\.path))
         first.refresh([old])
-        wait("a refresh") { first.activity == nil }
-        check(first.tree!.root !== old, "a new scan")
+        check(first.phase == .scanning && first.activity == nil, "it looks like a new scan")
+        wait("a refresh") { first.activity == nil && first.phase == .ready }
+        check(first.tree!.root === old && first.scanFraction == 1, "everything is read again")
         check(Set(first.selection.map(\.path)) == chosen && first.selection.allSatisfy { $0.isInside(first.tree!.root) }, "the selection moves to the new scan")
         check(first.zoom?.isInside(first.tree!.root) ?? true, "the zoomed folder moves to the new scan")
         check((first.results ?? []).allSatisfy { $0.isInside(first.tree!.root) }, "results of the old scan are gone")

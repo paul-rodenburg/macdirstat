@@ -8,7 +8,7 @@ sparkle_version=2.11.1
 sparkle_checksum=d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98
 sparkle="$workspace/sparkle"
 app_name="MacDirStat.app"
-minimum_os=26.0
+minimum_os=14.0
 version=""
 tag=""
 mode=""
@@ -141,7 +141,7 @@ swift_flags=("${common_flags[@]}" -import-objc-header "$workspace/mtp/libmtp.h" 
     -Xfrontend -const-gather-protocols-file -Xfrontend "$staging/protocols.json")
 extension_flags=("${common_flags[@]}" -application-extension -parse-as-library -Xlinker -e -Xlinker _NSExtensionMain)
 
-# macOS 26 still runs on Intel Macs. Both builds run at the same time.
+# macOS 26 and earlier run on Intel Macs. Both builds run at the same time.
 builds=()
 for arch in "${archs[@]}"; do
     target="$arch-apple-macos$minimum_os"

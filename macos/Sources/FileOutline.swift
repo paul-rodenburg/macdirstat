@@ -249,6 +249,7 @@ struct OutlineView: NSViewRepresentable {
         private var shown: Node?
         private var sorted = [ObjectIdentifier: [AnyObject]]()
         private var expanded = Set<String>()
+        private var scanning = false
         private var updating = false
         private var isTree = false
         // Folders whose contents can still change, because the scan is running.
@@ -295,12 +296,15 @@ struct OutlineView: NSViewRepresentable {
                 case .list(let nodes): roots = nodes
                 case .groups(let groups): roots = groups
                 }
-                if same, session.phase == .scanning { for id in growing { sorted[id] = nil } } else { sorted = [:] }
+                // The first time, folders that are read again still have their earlier rows.
+                let live = session.phase == .scanning && scanning
+                scanning = session.phase == .scanning
+                if same, live { for id in growing { sorted[id] = nil } } else { sorted = [:] }
                 sorted[ObjectIdentifier(self)] = nil
                 growing = []
                 outline.reloadData()
                 // Rows stay open while the same folders fill up.
-                if isTree, let root = roots[0] as? Node, !same || session.phase != .scanning || !outline.isItemExpanded(root) { restore(root) }
+                if isTree, let root = roots[0] as? Node, !same || session.phase != .scanning || !session.rescanned.isEmpty || !outline.isItemExpanded(root) { restore(root) }
                 // Show the files of each group, unless expanding them would take long.
                 if case .groups(let groups) = content, groups.count <= 1000 { groups.forEach { outline.expandItem($0) } }
             }

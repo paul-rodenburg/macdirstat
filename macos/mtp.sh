@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.build"
 usb=libusb-1.0.30
 mtp=libmtp-1.1.23
-key="$usb-$mtp-1"
+key="$usb-$mtp-2"
 if [[ -f mtp/version && "$(cat mtp/version)" == "$key" ]]; then exit 0; fi
 
 fetch() {
@@ -23,7 +23,7 @@ tmp="$(mktemp -d "$PWD/usb.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 tar xf "$usb.tar.bz2" -C "$tmp"
 tar xf "$mtp.tar.gz" -C "$tmp"
-export MACOSX_DEPLOYMENT_TARGET=26.0
+export MACOSX_DEPLOYMENT_TARGET=14.0
 flags="-O2 -arch arm64 -arch x86_64"
 configure=(--disable-shared --enable-static --disable-dependency-tracking)
 (

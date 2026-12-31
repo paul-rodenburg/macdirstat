@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension View {
-    func floatingControls(_ radius: CGFloat = 18) -> some View { glassEffect(.regular, in: .rect(cornerRadius: radius)) }
+    func floatingControls(_ radius: CGFloat = 18) -> some View { glass(in: .rect(cornerRadius: radius)) }
 
     // A capsule like the one in Find My. The selection turns into a Liquid Glass lens while it is dragged.
     @ViewBuilder func viewSwitcher() -> some View {
@@ -102,7 +102,8 @@ struct WorkspaceView: View {
         .onChange(of: session.phase) { highlight = nil; dismissedNotice = false }
         .onAppear {
             Router.shared.add(session)
-            if let request, !request.paths.isEmpty { session.scan(request.paths) } else { Router.shared.openPending(in: session) }
+            if let request, let scan = Router.shared.take(request) { session.show(scan) }
+            else if let request, !request.paths.isEmpty { session.reopen(request.paths) } else { Router.shared.openPending(in: session) }
         }
         .onDisappear { Router.shared.remove(session); session.stop(); session.close() }
         .onChange(of: scenePhase, initial: true) {
@@ -177,7 +178,7 @@ struct WorkspaceView: View {
             .overlay(alignment: .topLeading) {
                 if let zoom = session.zoom {
                     Button(zoom.displayName, systemImage: "arrow.up.left.and.arrow.down.right") { session.zoom = nil }
-                        .buttonStyle(.glass).padding(18).help("Show everything")
+                        .glassButton().padding(18).help("Show everything")
                 }
             }
     }
@@ -210,11 +211,11 @@ struct WorkspaceView: View {
                 Button("Zoom Out", systemImage: "minus.magnifyingglass") { session.zoomOut() }.disabled(session.zoom == nil).help("Zoom out in the graph")
                 Button("Zoom In", systemImage: "plus.magnifyingglass") { session.zoomIn() }.disabled(session.selection.isEmpty).help("Zoom in on the selection")
             } }
-            ToolbarSpacer(.fixed)
+            ToolbarGap()
             ToolbarItem {
                 Menu("Graph", systemImage: style.icon) { GraphMenu() }.help("Choose how the graph looks")
             }
-            ToolbarSpacer(.fixed)
+            ToolbarGap()
         }
         if session.phase != .start, session.tool == nil {
             ToolbarItemGroup {
@@ -222,12 +223,20 @@ struct WorkspaceView: View {
                     if session.selection.isEmpty { session.rescan() } else { session.refresh(session.real) }
                 }.disabled(session.selection.isEmpty ? !session.canRescan : !session.canChange).help(session.selection.isEmpty ? String(localized: "Scan again") : String(localized: "Scan the selected folders again"))
                 if hasList {
-                Button("Show in Finder", systemImage: "finder") { session.reveal() }.disabled(session.real.isEmpty || !session.canOpen).help("Show in Finder")
+                Button("Show in Finder", systemImage: Symbol.finder) { session.reveal() }.disabled(session.real.isEmpty || !session.canOpen).help("Show in Finder")
                 Button("Move to Trash", systemImage: "trash") { session.trash() }.disabled(session.removable.isEmpty).help("Move the selection to the Trash")
                 Button("Add to Deletion Queue", systemImage: "text.badge.plus") { session.addToQueue() }.disabled(session.removable.isEmpty).help("Add to the deletion queue, to delete later")
                 }
             }
-            ToolbarSpacer(.fixed)
+            ToolbarGap()
+        }
+        if session.phase != .start {
+            ToolbarItem {
+                Button("New Tab", systemImage: "plus") { Router.shared.openTab() }.help("Open a new tab (⌘T)")
+            }
+        }
+        if session.phase != .start, session.tool == nil {
+            ToolbarGap()
             ToolbarItem {
                 Button("Inspector", systemImage: "sidebar.trailing") { inspector.toggle() }.help("Show file types and details")
             }
@@ -352,7 +361,8 @@ struct Sidebar: View {
                     ForEach(recents.scans, id: \.self) { paths in
                         RecentScanRow(paths: paths, scan: { session.reopen(paths) }, remove: { recents.remove(paths) })
                             .contextMenu {
-                                Button("Scan in New Tab") { Router.shared.openTab(paths) }
+                                Button("Open in New Tab") { Router.shared.openTab(paths) }
+                                Button("Open in New Window") { Router.shared.scan(paths, newWindow: true) }
                                 Button("Remove from Recent Scans") { recents.remove(paths) }
                             }
                     }
@@ -448,7 +458,7 @@ struct SplitPane<First: View, Second: View>: View {
                 }
                 .frame(width: vertical ? nil : sizing.handle, height: vertical ? sizing.handle : nil)
                 .contentShape(.rect)
-                .pointerStyle(vertical ? .rowResize : .columnResize)
+                .dividerPointer(vertical: vertical)
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("split")).onChanged {
                     // The pointer is measured from the left, also when the first part is on the right.
                     let center = vertical ? $0.location.y : direction == .rightToLeft ? geometry.size.width - $0.location.x : $0.location.x
@@ -501,7 +511,7 @@ struct PathBar: View {
             if let node {
                 let parts = chain(node)
                 ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                    if index > 0 { Image(systemName: "chevron.compact.forward").foregroundStyle(.tertiary) }
+                    if index > 0 { Image(systemName: Symbol.step).foregroundStyle(.tertiary) }
                     Button { session.select(part) } label: {
                         HStack(spacing: 4) {
                             Image(nsImage: Icons.image(part)).resizable().frame(width: 14, height: 14)

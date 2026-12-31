@@ -340,6 +340,10 @@ final class FileTree {
     private var stats: [TypeStat] = []
     private var kinds: [Category] = []
     private var groups = [CategoryStat]()
+    // What was in the folders that are read again.
+    private struct Earlier { let node: Node, contents: [Node], flags: Flags, type: Int32, modified: Int64, owner: UInt32, mode: UInt16 }
+    private var earlier: [Earlier] = []
+    private var earlierSealed: [ObjectIdentifier: [Node]] = [:]
 
     init(root: Node, extensions: [String] = [""], links: [ObjectIdentifier: HardLink] = [:], blocks: [ObjectIdentifier: BlockMap] = [:], spaces: [ObjectIdentifier: VolumeSpace] = [:]) {
         self.root = root
@@ -479,6 +483,70 @@ final class FileTree {
             root.folders = Int32(roots.count)
             reading[ObjectIdentifier(root)] = Reading(pending: roots.count, part: 1 / Double(max(1, roots.count)))
         }
+    }
+
+    // Empties folders to read them again, so they fill up like in a new scan. The folders themselves stay the same items.
+    func beginReading(again folders: [(node: Node, info: stat)], sealed paths: Set<String>, logical: Bool) {
+        earlierSealed = sealed
+        earlier = folders.map { Earlier(node: $0.node, contents: contents($0.node), flags: $0.node.flags, type: $0.node.type, modified: $0.node.modified, owner: $0.node.owner, mode: $0.node.mode) }
+        for (node, info) in folders {
+            sealed[ObjectIdentifier(node)] = nil
+            node.children = []
+            // Only the folder around it tells that a folder is hidden. A chosen folder always shows its contents.
+            node.flags = node.flags.intersection([.root, .hidden])
+            if !node.flags.contains(.root), paths.contains(node.path) { node.flags.insert(.sealed) }
+            (node.type, node.modified, node.owner, node.mode) = (Scanner.identity(info.st_ino), Int64(info.st_mtimespec.tv_sec), info.st_uid, info.st_mode)
+        }
+        withLargeStack { self.recompute(logical: logical, free: false, unknown: false) }
+        // What is left counts along with what is found.
+        stats = extensions.enumerated().map { TypeStat(id: Int32($0), name: $1) }
+        for type in types { stats[Int(type.id)] = type }
+        // The folders around them have a progress too. Each part of such a folder that is read counts the same.
+        var around = [ObjectIdentifier: (pending: Int, parts: Set<ObjectIdentifier>)]()
+        for (node, _) in folders {
+            reading[ObjectIdentifier(node)] = Reading()
+            var child = node
+            while let parent = child.parent {
+                around[ObjectIdentifier(parent), default: (0, [])].pending += 1
+                around[ObjectIdentifier(parent)]!.parts.insert(ObjectIdentifier(child))
+                child = parent
+            }
+        }
+        for (id, value) in around { reading[id] = Reading(pending: value.pending, part: 1 / Double(value.parts.count)) }
+    }
+
+    // Keeps what was read again, or goes back to what was there before. The sizes are only right after recompute().
+    func endReading(keeping: Bool, links newLinks: [ObjectIdentifier: HardLink], blocks newBlocks: [ObjectIdentifier: BlockMap]) {
+        endReading()
+        for old in earlier {
+            let gone = keeping ? old.contents : contents(old.node)
+            for node in gone {
+                node.flags.insert(.removed)
+                forget(node)
+            }
+            removed += gone
+            guard !keeping else { continue }
+            old.node.children = []
+            (old.node.flags, old.node.type, old.node.modified, old.node.owner, old.node.mode) = (old.flags, old.type, old.modified, old.owner, old.mode)
+            if !old.flags.contains(.sealed) { old.node.children = old.contents }
+        }
+        if keeping {
+            links.merge(newLinks) { $1 }
+            blocks.merge(newBlocks) { $1 }
+        } else { sealed = earlierSealed }
+        (earlier, earlierSealed) = ([], [:])
+    }
+
+    // Lets go of removed items after everything was read again. Nothing else may use them.
+    func takeRemoved() -> [Node] {
+        var known = Set<ObjectIdentifier>()
+        func add(_ node: Node) { known.insert(ObjectIdentifier(node)); contents(node).forEach(add) }
+        withLargeStack { add(self.root) }
+        links = links.filter { known.contains($0.key) }
+        blocks = blocks.filter { known.contains($0.key) }
+        sealed = sealed.filter { known.contains($0.key) }
+        defer { removed = [] }
+        return removed
     }
 
     // A stopped scan can leave folders that were never read.
@@ -623,6 +691,30 @@ final class FileTree {
         blocks.merge(scan.blocks) { $1 }
         if old.kind == .volume, let space = scan.spaces[ObjectIdentifier(scan.root)] { spaces[ObjectIdentifier(fresh)] = space }
         return fresh
+    }
+
+    // A copy of one folder that is a scan of its own. Its totals are only right after recompute().
+    func part(_ node: Node) -> FileTree {
+        let top = Node.make(node.path, node.kind), result = FileTree(root: top, extensions: extensions)
+        func copy(_ old: Node, _ new: Node) {
+            (new.physical, new.logical, new.modified, new.type, new.owner, new.mode, new.flags) = (old.physical, old.logical, old.modified, old.type, old.owner, old.mode, old.flags)
+            if old.flags.contains(.hardlink) { result.links[ObjectIdentifier(new)] = links[ObjectIdentifier(old)] }
+            if let map = blocks[ObjectIdentifier(old)] { result.blocks[ObjectIdentifier(new)] = map }
+            guard !old.isLeaf else { return }
+            result.setContents(new, contents(old).filter(\.isReal).map { child in
+                let fresh = Node.make(child.name, child.kind)
+                fresh.parent = new
+                copy(child, fresh)
+                return fresh
+            })
+        }
+        copy(node, top)
+        // Only the folder around it tells that a folder is hidden.
+        top.flags = top.flags.subtracting(.hidden).union(.root)
+        if let space = spaces[ObjectIdentifier(node)] { result.spaces[ObjectIdentifier(top)] = space }
+        result.origin = origin?.part(top.name)
+        (result.scanned, result.incomplete, result.imported, result.minimum) = (scanned, incomplete, imported, minimum)
+        return result
     }
 
     func find(_ path: String) -> Node? {

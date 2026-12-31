@@ -34,7 +34,7 @@ struct ScanFolderIntent: AppIntent {
     static let title: LocalizedStringResource = "Scan Folder"
     static let description = IntentDescription("Opens MacDirStat and shows what uses the space in a folder.")
     static let openAppWhenRun = true
-    @Parameter(title: "Folder", supportedContentTypes: [.folder]) var folder: IntentFile
+    @Parameter(title: "Folder", supportedTypeIdentifiers: ["public.folder"]) var folder: IntentFile
     static var parameterSummary: some ParameterSummary { Summary("Scan \(\.$folder)") }
 
     @MainActor func perform() async throws -> some IntentResult {
@@ -58,7 +58,7 @@ struct FreeSpaceIntent: AppIntent {
 struct FolderSizeIntent: AppIntent {
     static let title: LocalizedStringResource = "Get Folder Size"
     static let description = IntentDescription("Returns the size on disk of a folder in gigabytes.")
-    @Parameter(title: "Folder", supportedContentTypes: [.folder]) var folder: IntentFile
+    @Parameter(title: "Folder", supportedTypeIdentifiers: ["public.folder"]) var folder: IntentFile
     static var parameterSummary: some ParameterSummary { Summary("Get the size of \(\.$folder)") }
 
     func perform() async throws -> some IntentResult & ReturnsValue<Double> & ProvidesDialog {
@@ -71,7 +71,7 @@ struct FolderSizeIntent: AppIntent {
 struct LargestFilesIntent: AppIntent {
     static let title: LocalizedStringResource = "Find Largest Files"
     static let description = IntentDescription("Returns the largest files in a folder.")
-    @Parameter(title: "Folder", supportedContentTypes: [.folder]) var folder: IntentFile
+    @Parameter(title: "Folder", supportedTypeIdentifiers: ["public.folder"]) var folder: IntentFile
     @Parameter(title: "Number of Files", default: 10, inclusiveRange: (1, 100)) var count: Int
     static var parameterSummary: some ParameterSummary { Summary("Find the \(\.$count) largest files in \(\.$folder)") }
 

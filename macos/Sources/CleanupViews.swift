@@ -316,7 +316,7 @@ struct CleanupView: View {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text(Localization.text("Searching") + "…").foregroundStyle(.secondary)
-                    Button("Cancel") { progress.cancel() }.buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
+                    Button("Cancel") { progress.cancel() }.glassButton().buttonBorderShape(.capsule).controlSize(.large)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let items = search.items, let found = search.found, !found.isEmpty { list(items, found) } else if kind == .goal, search.items == nil {
                 GoalView(goal: $goal, text: kind.text, button: kind.button) { search.run() }
@@ -378,7 +378,7 @@ struct CleanupView: View {
         let options = Group {
             if kind == .goal { OptionsButton(summary: about(Goal.nearest(goal)), all: Goal.steps.map(about)) { slider } }
             if kind == .installers { OptionsButton(summary: Steps.month(months), all: Steps.months.map(Steps.month)) { slider } }
-            Button("Search Again", systemImage: "arrow.clockwise") { search.run() }.labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large).help("Search Again")
+            Button("Search Again", systemImage: "arrow.clockwise") { search.run() }.labelStyle(.iconOnly).glassButton().buttonBorderShape(.circle).controlSize(.large).help("Search Again")
         }
         let tools = HStack(spacing: 8) { field.frame(minWidth: 120, idealWidth: 180, maxWidth: 240); sorting.fixedSize(); options }
         // In a narrow window a long filter is cut off, instead of pushing the page aside.
@@ -410,7 +410,7 @@ struct CleanupView: View {
                 Toggle(isOn: $filter.unused) { Text(verbatim: unused) }
             }
         } label: { Label(parts.joined(separator: " · "), systemImage: "line.3.horizontal.decrease").lineLimit(1) }
-            .menuIndicator(.hidden).buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
+            .menuIndicator(.hidden).glassButton().buttonBorderShape(.capsule).controlSize(.large)
     }
 
     private func actions(_ all: [CleanupItem], shown: [CleanupItem]) -> some View {
@@ -435,12 +435,12 @@ struct CleanupView: View {
                 HStack(spacing: 8) { select.labelStyle(.titleOnly).buttonBorderShape(.capsule); Group { queue; forever }.labelStyle(.iconOnly).buttonBorderShape(.circle) }.fixedSize()
                 HStack(spacing: 8) { select; queue; forever }.labelStyle(.iconOnly).buttonBorderShape(.circle).fixedSize()
                 Menu("More Options…", systemImage: "ellipsis") { select; queue; forever }.labelStyle(.iconOnly).menuIndicator(.hidden).buttonBorderShape(.circle).fixedSize()
-            }.buttonStyle(.glass).controlSize(.large).layoutPriority(-1)
+            }.glassButton().controlSize(.large).layoutPriority(-1)
             Button { search.ask(selected, .trash) } label: {
                 Label(kind == .uninstaller ? String(localized: "Uninstall…") : selected.contains { $0.action != .trash } ? String(localized: "Delete…") : String(localized: "Move to Trash…"), systemImage: "trash").fontWeight(.semibold)
-            }.buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.large).fixedSize().disabled(selected.isEmpty || search.working)
+            }.glassButton(prominent: true).buttonBorderShape(.capsule).controlSize(.large).fixedSize().disabled(selected.isEmpty || search.working)
         }
-        .padding(.leading, 24).padding(.trailing, 14).padding(.vertical, 10).glassEffect(.regular, in: .capsule)
+        .padding(.leading, 24).padding(.trailing, 14).padding(.vertical, 10).glass(in: .capsule)
     }
 
     @ViewBuilder private func row(_ item: CleanupItem) -> some View {
@@ -516,7 +516,7 @@ struct GoalView: View {
     @State private var space = Volumes.space("/")
 
     var body: some View {
-        ScrollView {
+        CenteredScroll {
             VStack(spacing: 26) {
                 VStack(spacing: 6) {
                     Text("Free Up Space").font(.largeTitle.bold())
@@ -529,14 +529,13 @@ struct GoalView: View {
                     }.accessibilityElement(children: .combine)
                     if let space, space.total > 0 { disk(space) }
                     slider
-                }.padding(28).glassEffect(.regular, in: .rect(cornerRadius: 28))
+                }.padding(28).glass(in: .rect(cornerRadius: 28))
                 Button(action: start) {
                     Label(button, systemImage: "sparkle.magnifyingglass").font(.title3.weight(.semibold)).padding(.horizontal, 22).padding(.vertical, 5)
-                }.buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.extraLarge).keyboardShortcut(.defaultAction)
+                }.glassButton(prominent: true).buttonBorderShape(.capsule).controlSize(.extraLarge).keyboardShortcut(.defaultAction)
             }
             .frame(maxWidth: 540).padding(24).frame(maxWidth: .infinity)
         }
-        .defaultScrollAnchor(.center, for: .alignment).scrollBounceBehavior(.basedOnSize)
         .onChange(of: DeletionQueue.shared.revision) { space = Volumes.space("/") }
     }
 

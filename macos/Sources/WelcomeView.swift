@@ -38,6 +38,14 @@ struct News {
             .init(symbol: "lock.fill", color: .gray, title: "Protected folders", text: "MacDirStat never deletes, moves or changes anything in these folders."),
             .init(symbol: "bolt.fill", color: .yellow, title: "Faster Rescans", text: "Scanning the same location again only reads the folders that changed."),
         ]),
+        News(version: "1.3", features: [
+            .init(symbol: "command.circle.fill", color: .blue, title: "Command Palette", text: "Press ⌘K to find any command, setting, scan, folder or file."),
+            .init(symbol: "rectangle.stack.fill", color: .teal, title: "Tabs", text: "Press ⌘T to keep several scans in one window."),
+            .init(symbol: "photo.on.rectangle.angled", color: .pink, title: "Similar Photos", text: "Find photos that look nearly the same, such as bursts, edited versions and other sizes."),
+            .init(symbol: "tag.fill", color: .orange, title: "Finder Tags", text: "See Finder tags in the lists, change them and search for them."),
+            .init(symbol: "memorychip.fill", color: .indigo, title: "Less Memory", text: "Large scans use about a fifth less memory, and more scans stay open."),
+            .init(symbol: "lock.shield.fill", color: .green, title: "Full Disk Access", text: "After this update, turn it on one last time. It then stays on after future updates."),
+        ]),
     ]
 
     static func older(_ first: String, _ second: String) -> Bool { first.compare(second, options: .numeric) == .orderedAscending }
@@ -104,7 +112,7 @@ struct NewsView: View {
             .scrollBounceBehavior(.basedOnSize)
 
             Button { dismiss() } label: { Text("Continue").frame(minWidth: 160) }
-                .controlSize(.extraLarge).buttonStyle(.glassProminent).buttonBorderShape(.capsule).keyboardShortcut(.defaultAction)
+                .controlSize(.extraLarge).glassButton(prominent: true).buttonBorderShape(.capsule).keyboardShortcut(.defaultAction)
                 .padding(.top, 10).padding(.bottom, 24)
         }
         .frame(width: 740, height: min(640, (NSScreen.main?.visibleFrame.height ?? 740) - 100))
@@ -155,7 +163,7 @@ struct WelcomeView: View {
                 }
                 Spacer()
                 Button(firstLaunch ? "Get Started" : "Done", action: { dismiss() })
-                    .controlSize(.large).buttonStyle(.glassProminent).keyboardShortcut(.defaultAction)
+                    .controlSize(.large).glassButton(prominent: true).keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 30).padding(.top, 10).padding(.bottom, 22)
         }

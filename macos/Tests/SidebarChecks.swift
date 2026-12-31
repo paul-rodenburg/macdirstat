@@ -528,6 +528,72 @@ import SwiftUI
         it.session.rescan(); it.rest(); AppChecks.pump(0.1); it.rest()
         AppChecks.check(it.session.tree!.find(files + "/one/new") != nil && !it.session.reopened, "Refresh still reads the changes")
 
+        // A folder in a tab or window of its own.
+        do {
+            let router = Router.shared, previous = router.openWindow, tree = it.session.tree!, sub = tree.find(files + "/one/sub")!
+            var asked = [ScanRequest]()
+            router.openWindow = { asked.append($0) }
+            defer { router.openWindow = previous }
+            it.session.selection = []; AppChecks.check(it.session.openable == nil, "nothing to open")
+            it.session.selection = [tree.root]; AppChecks.check(it.session.openable == nil, "the whole scan is already open")
+            it.session.selection = [tree.find(files + "/one/b")!]; AppChecks.check(it.session.openable == nil, "a file has no tab")
+            it.session.selection = [sub]; AppChecks.check(it.session.openable === sub, "a folder can open")
+            let menu = NSMenu(); ItemMenu.fill(menu, it.session)
+            let names = menu.items.filter(\.isEnabled).map(\.title)
+            AppChecks.check(["Open in New Tab", "Open in New Window", "Scan Again"].allSatisfy { names.contains(Localization.text($0)) }, "the menu of a folder: \(names)")
+            AppChecks.write(files + "/one/sub/later", 5000)
+            for tab in [true, false] {
+                asked = []; it.session.openSeparately(sub, tab: tab)
+                guard asked.count == 1, let scan = router.take(asked[0]) else { AppChecks.check(false, "a folder opens"); continue }
+                AppChecks.check(router.take(asked[0]) == nil, "a scan opens once")
+                let other = Session()
+                other.show(scan)
+                AppChecks.check(other.phase == .ready && other.activity == nil && other.tree!.roots.map(\.name) == [files + "/one/sub"] && other.tree!.scanned == tree.scanned && other.reopened, "it opens without a scan")
+                AppChecks.check(other.tree!.find(files + "/one/sub/c") != nil && other.tree!.find(files + "/one/sub/later") == nil && other.tree!.root.physical == sub.physical, "with what the scan knew")
+                AppChecks.check(it.session.tree === tree && sub.isAlive && it.session.selection.first === sub, "the scan itself stays")
+                if tab {
+                    AppChecks.pump(1); other.rescan()
+                    AppChecks.wait("a rescan of the folder") { other.phase == .ready && other.activity == nil }
+                    AppChecks.check(other.tree!.find(files + "/one/sub/later") != nil, "Scan Again finds what is new")
+                    AppChecks.check(tree.find(files + "/one/sub/later") == nil, "only in its own tab")
+                }
+                other.close(keep: false)
+            }
+            try? FileManager.default.removeItem(atPath: files + "/one/sub/later")
+        }
+
+        // A folder that is read again works like a new scan, and the rest stays.
+        do {
+            let tree = it.session.tree!, sub = tree.find(files + "/one/sub")!, other = tree.find(files + "/one/b")!, c = tree.find(files + "/one/sub/c")!
+            for index in 0..<40 { AppChecks.write("\(files)/one/sub/more\(index)/x", 5000) }
+            for ending in ["cancel", "stop", "finish"] {
+                let count = sub.items
+                it.session.pane = .largest; it.session.selection = [c]
+                it.session.refresh([sub])
+                AppChecks.check(it.session.phase == .scanning && it.session.pane == .files && it.session.rescanned.first === sub && it.session.scanFraction == 0, "\(ending): the scan bar shows")
+                it.session.pause(); it.look("\(ending): paused")
+                AppChecks.check(it.session.tree === tree && other.isAlive, "\(ending): the rest stays")
+                switch ending {
+                case "cancel": it.session.discard()
+                case "stop": it.session.stop()
+                default: it.session.pause()
+                }
+                it.rest(); it.look("\(ending): done")
+                AppChecks.check(it.session.phase == .ready && it.session.rescanned.isEmpty && tree.find(files + "/one/sub") === sub && it.session.selection.first === sub, "\(ending): the folder stays selected")
+                if ending == "cancel" { AppChecks.check(sub.items == count && c.isAlive && !tree.incomplete, "cancel goes back: \(sub.items), \(count)") }
+                if ending == "stop" { AppChecks.check(tree.incomplete, "a stopped scan is incomplete"); tree.incomplete = false }
+                if ending == "finish" { AppChecks.check(tree.find(files + "/one/sub/more39/x") != nil && tree.find(files + "/one/sub/c") != nil && it.session.scanFraction == 1 && !tree.incomplete, "it finds everything") }
+            }
+            for index in 0..<40 { try? FileManager.default.removeItem(atPath: "\(files)/one/sub/more\(index)") }
+            it.session.refresh([sub]); it.rest()
+            AppChecks.check(sub.items == 2, "and what is gone leaves: \(sub.items)")
+            AppChecks.write(files + "/one/brief/x", 5000); it.session.rescan(everything: true); it.rest()
+            let brief = it.session.tree!.find(files + "/one/brief")!
+            try? FileManager.default.removeItem(atPath: files + "/one/brief")
+            it.session.refresh([brief]); it.rest()
+            AppChecks.check(it.session.tree!.find(files + "/one/brief") == nil && it.session.tree!.find(files + "/one/b") != nil, "a folder that is gone leaves the scan")
+        }
+
         // Six hours.
         AppChecks.check(KeptScans.isFresh(date, now: date + 6 * hours - 1) && !KeptScans.isFresh(date, now: date + 6 * hours) && !KeptScans.isFresh(date, now: date - 1), "six hours is too old")
         it.session.tree!.scanned = Date() - 6 * hours; it.session.close(); it.session.reopen(one); it.rest()
@@ -714,7 +780,7 @@ import SwiftUI
         // Buttons that can't do anything in a view don't belong above it.
         @MainActor func buttons(_ name: String) -> (search: Bool, count: Int) {
             it.click(name); AppChecks.pump(0.3)
-            let items = (it.session.window?.toolbar?.items ?? []).filter { !$0.isHidden }
+            let items = (it.session.window?.toolbar?.items ?? []).filter { if #available(macOS 15, *) { !$0.isHidden } else { true } }
             return (items.contains { $0 is NSSearchToolbarItem }, items.count)
         }
         let scan = buttons(Pane.files.rawValue), tool = buttons(leftovers), changes = buttons(Pane.changes.rawValue), again = buttons(Pane.files.rawValue)

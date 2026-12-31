@@ -264,7 +264,7 @@
 "Save Scan Report…" = "Uložit zprávu o skenování…";
 "Save Duplicates Report…" = "Uložit zprávu o duplikátech…";
 "Save Permissions Report…" = "Uložit zprávu o oprávněních…";
-"Refresh Selection" = "Aktualizovat výběr";
+"Scan Selection Again" = "Znovu skenovat výběr";
 "Copy Path" = "Kopírovat cestu";
 "Show" = "Zobrazit";
 "Select Parent" = "Vybrat nadřazenou složku";
@@ -292,7 +292,6 @@
 "Sparkle License" = "Licence Sparkle";
 "Source Code" = "Zdrojový kód";
 "Show in All Files" = "Zobrazit ve Všech souborech";
-"Scan in New Window" = "Skenovat v novém okně";
 "Exclude from Scans" = "Vyloučit ze skenování";
 "Share Storage with Clones…" = "Sdílet úložiště pomocí klonů…";
 "More Cleanups" = "Další úklidy";
@@ -807,7 +806,7 @@
 "Files and folders you delete in MacDirStat appear here until you quit the app." = "Soubory a složky, které v MacDirStat smažete, se tu budou zobrazovat až do ukončení aplikace.";
 "Restored" = "Obnoveno";
 "New Tab" = "Nový panel";
-"Scan in New Tab" = "Prohledat v novém panelu";
+"Open in New Tab" = "Otevřít v novém panelu";
 "Command Palette" = "Paleta příkazů";
 "Search commands, settings and files" = "Hledat příkazy, nastavení a soubory";
 "No results" = "Žádné výsledky";
@@ -829,3 +828,15 @@
 "Finds photos that look nearly the same. They are compared on this Mac. Photos in a photo library, inside apps or only in the cloud are left out." = "Najde fotky, které vypadají téměř stejně. Porovnávají se na tomto Macu. Fotky v knihovně fotek, uvnitř aplikací nebo pouze v cloudu se vynechají.";
 "Find Similar Photos" = "Najít podobné fotky";
 "Command Palette…" = "Paleta příkazů…";
+"Tabs" = "Panely";
+"Less Memory" = "Méně paměti";
+"Press ⌘K to find any command, setting, scan, folder or file." = "Stisknutím ⌘K najdete jakýkoli příkaz, nastavení, sken, složku nebo soubor.";
+"Press ⌘T to keep several scans in one window." = "Stisknutím ⌘T můžete mít několik skenů v jednom okně.";
+"Find photos that look nearly the same, such as bursts, edited versions and other sizes." = "Najděte fotky, které vypadají téměř stejně, například série, upravené verze a jiné velikosti.";
+"See Finder tags in the lists, change them and search for them." = "Zobrazte si štítky Finderu v seznamech, měňte je a vyhledávejte podle nich.";
+"Large scans use about a fifth less memory, and more scans stay open." = "Velké skeny využívají asi o pětinu méně paměti a více skenů zůstává otevřených.";
+"After this update, turn it on one last time. It then stays on after future updates." = "Po této aktualizaci ho naposledy zapněte. Po dalších aktualizacích už zůstane zapnutý.";
+"File Format:" = "Formát souboru:";
+"Open a new tab (⌘T)" = "Otevřít nový panel (⌘T)";
+"Opening folder" = "Otevírání složky";
+"Open in New Window" = "Otevřít v novém okně";
