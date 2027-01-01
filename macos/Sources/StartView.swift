@@ -43,7 +43,7 @@ struct StartView: View {
                 section(String(localized: "Disks"), volumes)
                 section(String(localized: "Folders"), folders + added)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Cloud Storage").font(.headline).padding(.leading, 6)
+                    Text("Cloud and Servers").font(.headline).padding(.leading, 6)
                     VStack(spacing: 0) {
                         ForEach(cloud) { item in
                             row(item)
@@ -58,7 +58,7 @@ struct StartView: View {
                     Button("Open Report…") { session.chooseReport() }
                     Spacer()
                     Button(chosen.count > 1 ? String(localized: "Scan \(chosen.count) Locations") : String(localized: "Scan")) { start() }
-                        .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction).disabled(chosen.isEmpty)
+                        .glassButton(prominent: true).keyboardShortcut(.defaultAction).disabled(chosen.isEmpty)
                 }.controlSize(.large)
                 if !DiskAccess.shared.isGranted {
                     HStack(spacing: 10) {
@@ -94,13 +94,13 @@ struct StartView: View {
 
     private func row(_ item: Location) -> some View {
         LocationRow(item: item, chosen: Binding(get: { chosen.contains(item.path) }, set: { if $0 { chosen.insert(item.path) } else { chosen.remove(item.path) } })) {
-            session.scan([item.path])
+            session.reopen([item.path])
         }
     }
 
     private func start() {
         // Keep the order of the list.
-        session.scan((volumes + folders + added + cloud).map(\.path).filter(chosen.contains))
+        session.reopen((volumes + folders + added + cloud).map(\.path).filter(chosen.contains))
     }
 
     private func choose() {
@@ -160,9 +160,8 @@ struct ScanBar: View {
     let session: Session
 
     var body: some View {
-        let _ = session.revision
         let progress = session.progress
-        let fraction = session.tree.flatMap { session.progress($0.root) } ?? 0
+        let fraction = session.scanFraction
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -171,7 +170,7 @@ struct ScanBar: View {
                     Spacer(minLength: 8)
                     Text("\(Format.count(progress.files, "file")) in \(Format.count(progress.folders, "folder"))").foregroundStyle(.secondary).lineLimit(1)
                 }.monospacedDigit()
-                ProgressView(value: fraction).tint(session.paused ? .secondary : .accentColor).animation(.smooth, value: fraction)
+                ProgressView(value: fraction).tint(session.paused ? .secondary : .accentColor).animation(fraction == 1 ? nil : .smooth, value: fraction)
                     .accessibilityLabel("Scan progress")
                 Text(progress.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
@@ -180,7 +179,7 @@ struct ScanBar: View {
                     .help(session.paused ? "Resume" : "Pause")
                 Button("Stop and Show Results", systemImage: "stop.fill") { session.stop() }.help("Stop and keep what was found")
                 Button("Cancel", systemImage: "xmark") { session.discard() }.keyboardShortcut(.cancelAction).help("Cancel the scan")
-            }.labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+            }.labelStyle(.iconOnly).glassButton().buttonBorderShape(.circle).controlSize(.large)
         }
         .padding(.horizontal, 16).padding(.vertical, 11)
         .background(.quinary, in: .rect(cornerRadius: 16))

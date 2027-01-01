@@ -1,7 +1,10 @@
 import Darwin
 import Foundation
 
-enum Kind: UInt8 { case file, folder, volume, computer, free, unknown }
+enum Kind: UInt8 {
+    case file, folder, volume, computer, free, unknown
+    var isLeaf: Bool { self == .file || self == .free || self == .unknown }
+}
 
 struct Flags: OptionSet {
     let rawValue: UInt16
@@ -17,6 +20,8 @@ struct Flags: OptionSet {
     static let removed = Flags(rawValue: 256)
     // Another file already counts some of its disk space, such as the original of an APFS clone.
     static let sharedBlocks = Flags(rawValue: 512)
+    // A protected folder that counts as one item. FileTree.sealed has its contents.
+    static let sealed = Flags(rawValue: 1024)
 }
 
 extension Int64 {
@@ -38,29 +43,88 @@ extension String {
     var pathParts: [String] { utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) } }
 }
 
-// One file or folder. A scan can hold millions of these, so paths are derived from the parents.
-final class Node {
-    let name: String
-    // Safe because FileTree keeps removed branches until the whole scan is closed.
-    unowned(unsafe) var parent: Node?
-    var children: [Node] = []
-    var physical: Int64 = 0
-    var logical: Int64 = 0
-    var modified: Int64 = 0
-    var files: Int32 = 0
-    var folders: Int32 = 0
-    var type: Int32 = 0
-    var owner: UInt32 = 0
-    var mode: UInt16 = 0
-    var flags: Flags = []
-    let kind: Kind
-
-    init(_ name: String, _ kind: Kind) {
-        self.name = name
-        self.kind = kind
+// One file or folder. A scan can hold millions of these, so every byte counts. Paths are derived from the parents. After the fields of the
+// object come the bytes of the name, because a separate string would take another piece of memory for each long name.
+// Folders also have their contents there. Most items are files, which don’t reserve anything for that.
+final class Node: ManagedBuffer<Node.Fields, UInt8> {
+    struct Fields {
+        // Safe because FileTree keeps removed branches until the whole scan is closed.
+        unowned(unsafe) var parent: Node?
+        var physical: Int64 = 0
+        var logical: Int64 = 0
+        // The date takes five bytes, which is enough for 17,000 years.
+        var seconds: UInt32 = 0
+        var type: Int32 = 0
+        var owner: UInt32 = 0
+        let length: UInt32
+        var mode: UInt16 = 0
+        var flags: Flags = []
+        var ages: Int8 = 0
+        let kind: Kind
     }
 
-    var isLeaf: Bool { kind == .file || kind == .free || kind == .unknown }
+    private struct Contents {
+        var children: [Node] = []
+        var files: Int32 = 0
+        var folders: Int32 = 0
+    }
+
+    static func make(_ name: String, _ kind: Kind) -> Node {
+        var name = name
+        return name.withUTF8 { bytes in
+            // The contents start at a multiple of eight bytes.
+            let room = kind.isLeaf ? 0 : MemoryLayout<Contents>.size + MemoryLayout<Contents>.alignment - 1
+            let node = unsafeDowncast(Node.create(minimumCapacity: room + bytes.count) { _ in Fields(length: UInt32(bytes.count), kind: kind) }, to: Node.self)
+            if !kind.isLeaf { node.contents.initialize(to: Contents()) }
+            if let start = bytes.baseAddress { node.letters.initialize(from: start, count: bytes.count) }
+            return node
+        }
+    }
+
+    deinit { if !isLeaf { contents.deinitialize(count: 1) } }
+
+    // Only folders have this.
+    private var contents: UnsafeMutablePointer<Contents> {
+        withUnsafeMutablePointerToElements { UnsafeMutableRawPointer($0).alignedUp(for: Contents.self).assumingMemoryBound(to: Contents.self) }
+    }
+    private var letters: UnsafeMutablePointer<UInt8> {
+        isLeaf ? withUnsafeMutablePointerToElements { $0 } : UnsafeMutableRawPointer(contents + 1).assumingMemoryBound(to: UInt8.self)
+    }
+
+    var name: String { withName { String(decoding: $0, as: UTF8.self) } }
+    // The bytes of the name, without making a string of them.
+    func withName<T>(_ body: (UnsafeBufferPointer<UInt8>) -> T) -> T {
+        withExtendedLifetime(self) { body(UnsafeBufferPointer(start: letters, count: Int(header.length))) }
+    }
+
+    var parent: Node? { get { header.parent } set { header.parent = newValue } }
+    // Files have no contents, so they ignore changes of these three.
+    var children: [Node] {
+        get { isLeaf ? [] : contents.pointee.children }
+        _modify {
+            if isLeaf { var none = [Node](); yield &none } else { yield &contents.pointee.children }
+        }
+    }
+    var files: Int32 { get { isLeaf ? 0 : contents.pointee.files } set { if !isLeaf { contents.pointee.files = newValue } } }
+    var folders: Int32 { get { isLeaf ? 0 : contents.pointee.folders } set { if !isLeaf { contents.pointee.folders = newValue } } }
+    var physical: Int64 { get { header.physical } set { header.physical = newValue } }
+    var logical: Int64 { get { header.logical } set { header.logical = newValue } }
+    // Only damaged files have dates that don’t fit.
+    var modified: Int64 {
+        get { Int64(header.ages) << 32 | Int64(header.seconds) }
+        set {
+            let value = min(max(newValue, -1 << 39), 1 << 39 - 1)
+            (header.seconds, header.ages) = (UInt32(truncatingIfNeeded: value), Int8(value >> 32))
+        }
+    }
+    // The file type. For a folder this identifies the folder itself, to notice when another one takes its place.
+    var type: Int32 { get { header.type } set { header.type = newValue } }
+    var owner: UInt32 { get { header.owner } set { header.owner = newValue } }
+    var mode: UInt16 { get { header.mode } set { header.mode = newValue } }
+    var flags: Flags { get { header.flags } _modify { yield &header.flags } }
+    var kind: Kind { header.kind }
+
+    var isLeaf: Bool { kind.isLeaf }
     var isReal: Bool { kind == .file || kind == .folder || kind == .volume }
     var items: Int { Int(files) + Int(folders) }
     func size(_ logical: Bool) -> Int64 { logical ? self.logical : physical }
@@ -153,6 +217,8 @@ struct BlockMap {
     let physical: Int64
     let extents: [Range<Int64>]
 
+    init(device: Int32, physical: Int64, extents: [Range<Int64>]) { (self.device, self.physical, self.extents) = (device, physical, extents) }
+
     init?(_ descriptor: Int32, device: Int32, physical: Int64, length: Int64) {
         var extents = [Range<Int64>](), offset: Int64 = 0
         while offset < length {
@@ -214,6 +280,10 @@ struct FolderContents {
     let children: [Node]
     // The folders inside it that are read next.
     let reading: [Node]
+    // Part of a protected folder whose contents aren’t shown.
+    let sealed: Bool
+    // Folders that are the same as before, so nothing reads them again.
+    let kept: Set<ObjectIdentifier>
     let flags: Flags
     let files: Int
     let physical: Int64
@@ -235,8 +305,13 @@ final class FileTree {
     var links: [ObjectIdentifier: HardLink]
     var blocks: [ObjectIdentifier: BlockMap]
     var spaces: [ObjectIdentifier: VolumeSpace]
+    // The contents of protected folders. They count for the sizes, but nothing else looks at them.
+    var sealed: [ObjectIdentifier: [Node]] = [:]
     var types: [TypeStat] = []
+    var categories: [CategoryStat] = []
     var colors: [UInt32] = []
+    // What is needed to only read the changes next time.
+    var origin: ScanOrigin?
     var scanned = Date()
     var incomplete = false
     var imported = false
@@ -263,6 +338,12 @@ final class FileTree {
     }
     private var reading: [ObjectIdentifier: Reading] = [:]
     private var stats: [TypeStat] = []
+    private var kinds: [Category] = []
+    private var groups = [CategoryStat]()
+    // What was in the folders that are read again.
+    private struct Earlier { let node: Node, contents: [Node], flags: Flags, type: Int32, modified: Int64, owner: UInt32, mode: UInt16 }
+    private var earlier: [Earlier] = []
+    private var earlierSealed: [ObjectIdentifier: [Node]] = [:]
 
     init(root: Node, extensions: [String] = [""], links: [ObjectIdentifier: HardLink] = [:], blocks: [ObjectIdentifier: BlockMap] = [:], spaces: [ObjectIdentifier: VolumeSpace] = [:]) {
         self.root = root
@@ -288,11 +369,31 @@ final class FileTree {
         var stats = extensions.enumerated().map { TypeStat(id: Int32($0), name: $1) }
         var seen = [Int32: Set<UInt64>]()
         var counter = BlockCounter(blocks.values)
-        stats.withUnsafeMutableBufferPointer { total(root, $0, &seen, &counter) }
+        learn(extensions)
+        groups = Category.allCases.map { CategoryStat(id: $0) }
+        stats.withUnsafeMutableBufferPointer { total(root, $0, &seen, &counter, Category.Place(root), counts: true) }
         rank(stats)
     }
 
+    private func learn(_ names: [String]) { if kinds.count < names.count { kinds += names[kinds.count...].map(Category.of) } }
+
+    private func count(_ leaf: Node, _ place: Category.Place) {
+        let kind = place.category ?? kinds[Int(leaf.type)]
+        groups[kind.rawValue].files += 1
+        groups[kind.rawValue].physical = groups[kind.rawValue].physical.adding(leaf.physical)
+        groups[kind.rawValue].logical = groups[kind.rawValue].logical.adding(leaf.logical)
+    }
+
+    func category(_ node: Node) -> Category { Category.Place(node.parent ?? node).category ?? kinds[Int(node.type)] }
+
+    // What is directly in a folder, also when that isn’t shown.
+    func contents(_ node: Node) -> [Node] { node.flags.contains(.sealed) ? sealed[ObjectIdentifier(node)] ?? [] : node.children }
+    func setContents(_ node: Node, _ items: [Node]) {
+        if node.flags.contains(.sealed) { sealed[ObjectIdentifier(node)] = items; node.children = [] } else { node.children = items }
+    }
+
     private func rank(_ stats: [TypeStat]) {
+        categories = groups.filter { $0.files > 0 }.sorted { ($0.size(useLogical), $1.id.rawValue) > ($1.size(useLogical), $0.id.rawValue) }
         types = stats.filter { $0.files > 0 }.sorted { ($0.size(useLogical), $1.name) > ($1.size(useLogical), $0.name) }
         colors = [UInt32](repeating: Palette.other, count: extensions.count)
         for (index, color) in zip(types.indices, Palette.cushion) {
@@ -301,39 +402,14 @@ final class FileTree {
         }
     }
 
-    private func total(_ node: Node, _ stats: UnsafeMutableBufferPointer<TypeStat>, _ seen: inout [Int32: Set<UInt64>], _ counter: inout BlockCounter) {
-        if node.kind == .volume {
-            node.children.removeAll { $0.kind == .free || $0.kind == .unknown }
-        }
-        var physical: Int64 = 0, size: Int64 = 0
-        var files: Int32 = 0, folders: Int32 = 0
-        for child in node.children {
-            if child.isLeaf {
-                if child.flags.contains(.hardlink), let link = links[ObjectIdentifier(child)] {
-                    let first = seen[link.device, default: []].insert(link.inode).inserted
-                    child.physical = first ? link.physical : 0
-                    if first { child.flags.remove(.sharedLink) } else { child.flags.insert(.sharedLink) }
-                }
-                if !blocks.isEmpty, !child.flags.contains(.sharedLink), let map = blocks[ObjectIdentifier(child)] {
-                    let shared = min(map.physical, counter.add(map))
-                    child.physical = map.physical - shared
-                    if shared > 0 { child.flags.insert(.sharedBlocks) } else { child.flags.remove(.sharedBlocks) }
-                }
-                files += 1
-                let index = Int(child.type)
-                stats[index].count(child)
-            } else {
-                total(child, stats, &seen, &counter)
-                files += child.files
-                folders += child.folders + 1
-            }
-            if child.flags.contains(.unreadable) { unreadable += 1 }
-            physical = physical.adding(child.physical)
-            size = size.adding(child.logical)
-        }
+    @inline(never)
+    private func removeSpace(_ node: Node) { node.children.removeAll { $0.kind == .free || $0.kind == .unknown } }
+
+    @inline(never)
+    private func addSpace(_ node: Node, _ physical: inout Int64, _ size: inout Int64) {
         if let space = spaces[ObjectIdentifier(node)] {
             func add(_ kind: Kind, _ bytes: Int64) {
-                let item = Node(kind == .free ? "<Free Space>" : "<Unknown>", kind)
+                let item = Node.make(kind == .free ? "<Free Space>" : "<Unknown>", kind)
                 item.parent = node
                 item.physical = bytes
                 item.logical = bytes
@@ -345,6 +421,46 @@ final class FileTree {
             if showUnknown, hidden > 0 { add(.unknown, hidden) }
             if showFree, space.free > 0 { add(.free, space.free) }
         }
+    }
+
+    // Apart from the function that calls itself for every folder. That one needs little room, so it can also go deep on a thread with a small stack.
+    @inline(never)
+    private func leaf(_ child: Node, _ stats: UnsafeMutableBufferPointer<TypeStat>, _ seen: inout [Int32: Set<UInt64>], _ counter: inout BlockCounter, _ place: Category.Place, counts: Bool) {
+        if child.flags.contains(.hardlink), let link = links[ObjectIdentifier(child)] {
+            let first = seen[link.device, default: []].insert(link.inode).inserted
+            child.physical = first ? link.physical : 0
+            if first { child.flags.remove(.sharedLink) } else { child.flags.insert(.sharedLink) }
+        }
+        if !blocks.isEmpty, !child.flags.contains(.sharedLink), let map = blocks[ObjectIdentifier(child)] {
+            let shared = min(map.physical, counter.add(map))
+            child.physical = map.physical - shared
+            if shared > 0 { child.flags.insert(.sharedBlocks) } else { child.flags.remove(.sharedBlocks) }
+        }
+        if counts {
+            stats[Int(child.type)].count(child)
+            count(child, place)
+        }
+    }
+
+    private func total(_ node: Node, _ stats: UnsafeMutableBufferPointer<TypeStat>, _ seen: inout [Int32: Set<UInt64>], _ counter: inout BlockCounter, _ place: Category.Place, counts: Bool) {
+        let counts = counts && !node.flags.contains(.sealed)
+        if node.kind == .volume { removeSpace(node) }
+        var physical: Int64 = 0, size: Int64 = 0
+        var files: Int32 = 0, folders: Int32 = 0
+        for child in contents(node) {
+            if child.isLeaf {
+                leaf(child, stats, &seen, &counter, place, counts: counts)
+                files += 1
+            } else {
+                total(child, stats, &seen, &counter, place.inside(child), counts: counts)
+                files += child.files
+                folders += child.folders + 1
+            }
+            if child.flags.contains(.unreadable) { unreadable += 1 }
+            physical = physical.adding(child.physical)
+            size = size.adding(child.logical)
+        }
+        if spaces[ObjectIdentifier(node)] != nil { addSpace(node, &physical, &size) }
         node.physical = physical
         node.logical = size
         node.files = files
@@ -369,6 +485,70 @@ final class FileTree {
         }
     }
 
+    // Empties folders to read them again, so they fill up like in a new scan. The folders themselves stay the same items.
+    func beginReading(again folders: [(node: Node, info: stat)], sealed paths: Set<String>, logical: Bool) {
+        earlierSealed = sealed
+        earlier = folders.map { Earlier(node: $0.node, contents: contents($0.node), flags: $0.node.flags, type: $0.node.type, modified: $0.node.modified, owner: $0.node.owner, mode: $0.node.mode) }
+        for (node, info) in folders {
+            sealed[ObjectIdentifier(node)] = nil
+            node.children = []
+            // Only the folder around it tells that a folder is hidden. A chosen folder always shows its contents.
+            node.flags = node.flags.intersection([.root, .hidden])
+            if !node.flags.contains(.root), paths.contains(node.path) { node.flags.insert(.sealed) }
+            (node.type, node.modified, node.owner, node.mode) = (Scanner.identity(info.st_ino), Int64(info.st_mtimespec.tv_sec), info.st_uid, info.st_mode)
+        }
+        withLargeStack { self.recompute(logical: logical, free: false, unknown: false) }
+        // What is left counts along with what is found.
+        stats = extensions.enumerated().map { TypeStat(id: Int32($0), name: $1) }
+        for type in types { stats[Int(type.id)] = type }
+        // The folders around them have a progress too. Each part of such a folder that is read counts the same.
+        var around = [ObjectIdentifier: (pending: Int, parts: Set<ObjectIdentifier>)]()
+        for (node, _) in folders {
+            reading[ObjectIdentifier(node)] = Reading()
+            var child = node
+            while let parent = child.parent {
+                around[ObjectIdentifier(parent), default: (0, [])].pending += 1
+                around[ObjectIdentifier(parent)]!.parts.insert(ObjectIdentifier(child))
+                child = parent
+            }
+        }
+        for (id, value) in around { reading[id] = Reading(pending: value.pending, part: 1 / Double(value.parts.count)) }
+    }
+
+    // Keeps what was read again, or goes back to what was there before. The sizes are only right after recompute().
+    func endReading(keeping: Bool, links newLinks: [ObjectIdentifier: HardLink], blocks newBlocks: [ObjectIdentifier: BlockMap]) {
+        endReading()
+        for old in earlier {
+            let gone = keeping ? old.contents : contents(old.node)
+            for node in gone {
+                node.flags.insert(.removed)
+                forget(node)
+            }
+            removed += gone
+            guard !keeping else { continue }
+            old.node.children = []
+            (old.node.flags, old.node.type, old.node.modified, old.node.owner, old.node.mode) = (old.flags, old.type, old.modified, old.owner, old.mode)
+            if !old.flags.contains(.sealed) { old.node.children = old.contents }
+        }
+        if keeping {
+            links.merge(newLinks) { $1 }
+            blocks.merge(newBlocks) { $1 }
+        } else { sealed = earlierSealed }
+        (earlier, earlierSealed) = ([], [:])
+    }
+
+    // Lets go of removed items after everything was read again. Nothing else may use them.
+    func takeRemoved() -> [Node] {
+        var known = Set<ObjectIdentifier>()
+        func add(_ node: Node) { known.insert(ObjectIdentifier(node)); contents(node).forEach(add) }
+        withLargeStack { add(self.root) }
+        links = links.filter { known.contains($0.key) }
+        blocks = blocks.filter { known.contains($0.key) }
+        sealed = sealed.filter { known.contains($0.key) }
+        defer { removed = [] }
+        return removed
+    }
+
     // A stopped scan can leave folders that were never read.
     func endReading() { (reading, stats) = ([:], []) }
 
@@ -377,14 +557,19 @@ final class FileTree {
         guard !folders.isEmpty else { return }
         useLogical = logical
         extensions = names
+        learn(names)
+        if groups.isEmpty { groups = Category.allCases.map { CategoryStat(id: $0) } }
         for index in stats.count..<max(stats.count, names.count) { stats.append(TypeStat(id: Int32(index), name: names[index])) }
         var changed = [Node]()
         for folder in folders {
-            folder.node.children = folder.children
+            setContents(folder.node, folder.children)
             folder.node.flags.formUnion(folder.flags)
-            for child in folder.children where child.isLeaf {
-                let index = Int(child.type)
-                stats[index].count(child)
+            if !folder.sealed {
+                let place = Category.Place(folder.node)
+                for child in folder.children where child.isLeaf {
+                    stats[Int(child.type)].count(child)
+                    count(child, place)
+                }
             }
             for child in folder.reading { reading[ObjectIdentifier(child)] = Reading() }
             let part = 1 / Double(folder.reading.count + 1)
@@ -430,8 +615,42 @@ final class FileTree {
 
     // Removed files no longer take part in counting shared blocks.
     private func forget(_ node: Node) {
-        guard !blocks.isEmpty else { return }
-        node.visit { if $0.isLeaf { blocks[ObjectIdentifier($0)] = nil } }
+        guard !blocks.isEmpty || !sealed.isEmpty else { return }
+        node.visit { item in
+            if item.isLeaf { blocks[ObjectIdentifier(item)] = nil } else if item.flags.contains(.sealed) { contents(item).forEach(forget) }
+        }
+    }
+
+    // Takes in folders that were read again. Folders inside them that are still the same keep their contents.
+    func apply(_ folders: [FolderContents], extensions names: [String], links newLinks: [ObjectIdentifier: HardLink], blocks newBlocks: [ObjectIdentifier: BlockMap]) {
+        extensions = names
+        links.merge(newLinks) { $1 }
+        blocks.merge(newBlocks) { $1 }
+        for folder in folders where folder.node.isAlive {
+            var old = [String: Node]()
+            for node in contents(folder.node) where node.isReal { old[node.name] = node }
+            let items = folder.children.map { fresh -> Node in
+                guard let known = old[fresh.name], known.kind == fresh.kind, known.isLeaf || folder.kept.contains(ObjectIdentifier(fresh)),
+                      known.flags.contains(.sealed) == fresh.flags.contains(.sealed) else { return fresh }
+                // Lists and selections hold on to the known item, so that one gets the new values.
+                old[fresh.name] = nil
+                (known.physical, known.logical, known.modified, known.type, known.owner, known.mode) = (fresh.physical, fresh.logical, fresh.modified, fresh.type, fresh.owner, fresh.mode)
+                if known.isLeaf {
+                    known.flags = fresh.flags
+                    links[ObjectIdentifier(known)] = links.removeValue(forKey: ObjectIdentifier(fresh))
+                    blocks[ObjectIdentifier(known)] = blocks.removeValue(forKey: ObjectIdentifier(fresh))
+                } else { known.flags = known.flags.intersection([.unreadable, .cloudOnly, .sealed]).union(fresh.flags) }
+                return known
+            }
+            for node in old.values {
+                node.flags.insert(.removed)
+                forget(node)
+                removed.append(node)
+            }
+            setContents(folder.node, items)
+            folder.node.flags.subtract([.unreadable, .cloudOnly])
+            folder.node.flags.formUnion(folder.flags)
+        }
     }
 
     // Swaps a folder for a newer scan of the same path and returns the new folder.
@@ -445,7 +664,8 @@ final class FileTree {
                 extensions.append(name)
             }
         }
-        let fresh = old.flags.contains(.root) ? scan.root : Node(old.name, old.kind)
+        for contents in [scan.root.children] + scan.sealed.values { for node in contents { node.visit { if $0.isLeaf { $0.type = map[Int($0.type)] } } } }
+        let fresh = old.flags.contains(.root) ? scan.root : Node.make(old.name, old.kind)
         if fresh !== scan.root {
             fresh.children = scan.root.children
             for child in fresh.children { child.parent = fresh }
@@ -454,7 +674,13 @@ final class FileTree {
             fresh.mode = scan.root.mode
             // Only the folder around it tells that a folder is hidden.
             fresh.flags = scan.root.flags.subtracting(.root).union(old.flags.intersection(.hidden))
+            if !fresh.isLeaf { fresh.type = scan.root.type }
+            if let contents = scan.sealed.removeValue(forKey: ObjectIdentifier(scan.root)) {
+                for child in contents { child.parent = fresh }
+                sealed[ObjectIdentifier(fresh)] = contents
+            }
         }
+        sealed.merge(scan.sealed) { $1 }
         scan.removed.append(scan.root)
         removed.append(old)
         old.flags.insert(.removed)
@@ -464,8 +690,31 @@ final class FileTree {
         links.merge(scan.links) { $1 }
         blocks.merge(scan.blocks) { $1 }
         if old.kind == .volume, let space = scan.spaces[ObjectIdentifier(scan.root)] { spaces[ObjectIdentifier(fresh)] = space }
-        fresh.visit { if $0.isLeaf { $0.type = map[Int($0.type)] } }
         return fresh
+    }
+
+    // A copy of one folder that is a scan of its own. Its totals are only right after recompute().
+    func part(_ node: Node) -> FileTree {
+        let top = Node.make(node.path, node.kind), result = FileTree(root: top, extensions: extensions)
+        func copy(_ old: Node, _ new: Node) {
+            (new.physical, new.logical, new.modified, new.type, new.owner, new.mode, new.flags) = (old.physical, old.logical, old.modified, old.type, old.owner, old.mode, old.flags)
+            if old.flags.contains(.hardlink) { result.links[ObjectIdentifier(new)] = links[ObjectIdentifier(old)] }
+            if let map = blocks[ObjectIdentifier(old)] { result.blocks[ObjectIdentifier(new)] = map }
+            guard !old.isLeaf else { return }
+            result.setContents(new, contents(old).filter(\.isReal).map { child in
+                let fresh = Node.make(child.name, child.kind)
+                fresh.parent = new
+                copy(child, fresh)
+                return fresh
+            })
+        }
+        copy(node, top)
+        // Only the folder around it tells that a folder is hidden.
+        top.flags = top.flags.subtracting(.hidden).union(.root)
+        if let space = spaces[ObjectIdentifier(node)] { result.spaces[ObjectIdentifier(top)] = space }
+        result.origin = origin?.part(top.name)
+        (result.scanned, result.incomplete, result.imported, result.minimum) = (scanned, incomplete, imported, minimum)
+        return result
     }
 
     func find(_ path: String) -> Node? {
@@ -477,7 +726,7 @@ final class FileTree {
             var node = start
             var found = true
             for part in parts.dropFirst(prefix.count) {
-                guard let next = node.children.first(where: { $0.name == part }) else { found = false; break }
+                guard let next = node.child(part) else { found = false; break }
                 node = next
             }
             if found { return node }
@@ -503,6 +752,11 @@ final class FileTree {
 }
 
 extension Node {
+    // The same bytes nearly always, and otherwise the same characters.
+    func child(_ name: String) -> Node? {
+        children.first { $0.withName { $0.elementsEqual(name.utf8) } } ?? (name.utf8.allSatisfy { $0 < 128 } ? nil : children.first { $0.name == name })
+    }
+
     // Parents come before their children.
     func visit(_ body: (Node) -> Void) {
         body(self)
@@ -527,6 +781,88 @@ extension Node {
             return
         }
     }
+}
+
+// Groups files by what they are for, with all parts of an app and of macOS together.
+enum Category: Int, CaseIterable, Codable, Identifiable {
+    case photos, videos, music, documents, archives, code, apps, system, other
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .photos: String(localized: "Photos")
+        case .videos: String(localized: "Videos")
+        case .music: String(localized: "Music and Audio")
+        case .documents: String(localized: "Documents")
+        case .archives: String(localized: "Archives and Disk Images")
+        case .code: String(localized: "Code")
+        case .apps: String(localized: "Apps")
+        case .system: "macOS"
+        case .other: String(localized: "Other Files")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .photos: "photo"
+        case .videos: "film"
+        case .music: "music.note"
+        case .documents: "doc.text"
+        case .archives: "shippingbox"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .apps: "app"
+        case .system: "gearshape.2"
+        case .other: "doc"
+        }
+    }
+
+    private static let types: [String: Category] = {
+        let lists: [Category: String] = [
+            .photos: "jpg jpeg png heic heif gif tif tiff bmp webp raw dng cr2 cr3 nef arw orf rw2 raf psd psb ai svg eps ico icns avif jxl xcf afphoto afdesign sketch fig indd",
+            .videos: "mov mp4 m4v avi mkv webm mpg mpeg wmv flv 3gp mts m2ts vob ogv mxf r3d braw prproj",
+            .music: "mp3 m4a aac wav aif aiff flac alac ogg opus wma caf mid midi m4b m4p amr aup3 als sf2 exs",
+            .documents: "pdf doc docx xls xlsx ppt pptx pages numbers key txt rtf rtfd md epub mobi odt ods odp csv tsv tex eml emlx vcf ics one",
+            .archives: "zip gz tgz tar bz2 xz 7z rar zst lz4 lzma dmg iso pkg mpkg xip sparseimage sparsebundle cpio cab msi exe deb rpm img vmdk qcow2 vdi vhd vhdx ipa ipsw apk",
+            .code: "swift m mm c cc cpp cxx h hh hpp cs java kt kts scala go rs py pyc ipynb rb php pl lua r jl js jsx mjs cjs ts tsx vue svelte html htm css scss sass less json yaml yml toml xml xsd sh bash zsh fish sql gradle cmake make o a rlib rmeta d class jar war wasm map lock pack idx pcm swiftmodule swiftdoc dsym node whl gem crate"
+        ]
+        return Dictionary(lists.flatMap { kind, names in names.split(separator: " ").map { (String($0), kind) } }, uniquingKeysWith: { first, _ in first })
+    }()
+    static func of(_ suffix: String) -> Category { types[suffix] ?? .other }
+
+    // Everything inside an app belongs to the app, whatever its type is.
+    enum Place {
+        case usual, app, system
+
+        var category: Category? { self == .app ? .apps : self == .system ? .system : nil }
+        private static let folders: Set<String> = ["System", "usr", "bin", "sbin", "private", "cores"]
+        private static let endings = [".app", ".framework", ".appex", ".bundle", ".kext", ".plugin"]
+
+        init(_ node: Node) {
+            var place = Place.usual, chain = [Node](), next: Node? = node
+            while let current = next, current.kind != .computer { chain.append(current); next = current.parent }
+            for item in chain.reversed() where !item.isLeaf { place = place.inside(item) }
+            self = place
+        }
+
+        @inline(never)
+        func inside(_ folder: Node) -> Place {
+            guard self == .usual else { return self }
+            if folder.flags.contains(.root) {
+                if folder.name.hasPrefix("/System/") && !folder.name.hasPrefix("/System/Volumes/Data") || folder.name.hasPrefix("/usr/") { return .system }
+                return folder.name.contains(".app/") || folder.name.hasSuffix(".app") ? .app : .usual
+            }
+            if let parent = folder.parent, parent.withName({ $0.count == 1 && $0[0] == UInt8(ascii: "/") }), Self.folders.contains(folder.name) { return .system }
+            return folder.withName { $0.contains(UInt8(ascii: ".")) } && Self.endings.contains(where: folder.name.hasSuffix) ? .app : .usual
+        }
+    }
+}
+
+struct CategoryStat: Identifiable {
+    let id: Category
+    var files = 0
+    var physical: Int64 = 0
+    var logical: Int64 = 0
+    func size(_ logical: Bool) -> Int64 { logical ? self.logical : physical }
 }
 
 enum Palette {

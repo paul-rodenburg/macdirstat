@@ -98,7 +98,7 @@ enum History {
             let depth = Int(numbers[0])
             guard open.isEmpty ? depth == 0 : (1...open.count).contains(depth), depth < FileTree.deepest, let kind = UInt8(exactly: numbers[1]).flatMap(Kind.init),
                   numbers[2] >= 0, numbers[3] >= 0 else { throw damaged }
-            let node = Node(original(parts[7]), kind)
+            let node = Node.make(original(parts[7]), kind)
             (node.physical, node.logical, node.modified) = (numbers[2], numbers[3], numbers[4])
             (node.files, node.folders) = (Int32(clamping: max(0, numbers[5])), Int32(clamping: max(0, numbers[6])))
             open.removeLast(open.count - depth)

@@ -67,7 +67,7 @@ struct MTPDevice: Identifiable, Sendable {
         func component(_ name: String) -> String {
             name.replacingOccurrences(of: "/", with: "∕").replacingOccurrences(of: "\\", with: "⧵")
         }
-        let root = Node("mtp://" + component(name), .volume)
+        let root = Node.make("mtp://" + component(name), .volume)
         root.flags = .root
         let tree = FileTree(root: root)
         var types: [String: Int32] = ["": 0]
@@ -76,7 +76,7 @@ struct MTPDevice: Identifiable, Sendable {
         for storage in stores {
             let label = component(storage.name)
             let unique = label.isEmpty || root.children.contains { $0.name == label } ? "\(label) [\(storage.id)]" : label
-            let volume = Node(unique, .folder)
+            let volume = Node.make(unique, .folder)
             volume.parent = root
             root.children.append(volume)
             var stack = [(volume, UInt32.max, 0)]
@@ -98,7 +98,7 @@ struct MTPDevice: Identifiable, Sendable {
                     }
                     let name = component(item.name)
                     if options.skipHidden && name.hasPrefix(".") || options.isExcluded(name, prefix + name) { continue }
-                    let node = Node(name, item.folder ? .folder : .file)
+                    let node = Node.make(name, item.folder ? .folder : .file)
                     if item.folder {
                         stack.append((node, id, depth + 1))
                     } else {

@@ -13,7 +13,7 @@
     <key>CFBundleIconName</key><string>MacDirStat</string>
     <key>CFBundleIconFile</key><string>MacDirStat</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
-    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHumanReadableCopyright</key><string>Based on WinDirStat. Copyright © WinDirStat Team. GPL-3.0-or-later.</string>
     <key>CFBundleDocumentTypes</key>
     <array>

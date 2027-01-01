@@ -13,6 +13,10 @@ final class Router {
     private var sessions: [Session] = []
     var openWindow: ((ScanRequest) -> Void)?
     private var pending: [URL] = []
+    // The next window that opens becomes a tab of this one.
+    private weak var host: NSWindow?
+    // Scans for tabs and windows that are about to open.
+    private var ready: [UUID: KeptScans.Scan] = [:]
 
     var hasScans: Bool { sessions.contains { $0.phase == .ready && $0.tree?.isLocal == true } }
 
@@ -24,12 +28,16 @@ final class Router {
 
     func deleted(_ paths: [String], changed: Set<String>) {
         for session in sessions { session.deleted(paths, changed: changed) }
+        KeptScans.shared.deleted(paths, changed: changed)
     }
 
     func remove(_ session: Session) { sessions.removeAll { $0 === session } }
 
+    private var front: Session? { sessions.first { $0.window?.isMainWindow == true } ?? sessions.last }
     // Brings a scan window to the front.
-    func show() { (sessions.first { $0.window?.isMainWindow == true } ?? sessions.last)?.window?.makeKeyAndOrderFront(nil) }
+    func show() { front?.window?.makeKeyAndOrderFront(nil) }
+    var undoManager: UndoManager? { front?.window?.undoManager }
+    func report(_ problem: String) { front?.error = problem }
 
     // Parts of the disks that scanned files outside these paths share with other files.
     func sharedBlocks(outside paths: [String]) -> [BlockMap] {
@@ -38,6 +46,28 @@ final class Router {
             for path in paths { tree.find(path)?.visit { if $0.isLeaf { inside.insert(ObjectIdentifier($0)) } } }
             return tree.blocks.compactMap { inside.contains($0.key) ? nil : $0.value }
         }
+    }
+
+    // Every tab is a scan of its own, in the tab bar of macOS.
+    func openTab(_ paths: [String] = []) {
+        host = front?.window
+        openWindow?(ScanRequest(paths: paths))
+    }
+
+    // A tab or window for a scan that is already there.
+    func show(_ scan: KeptScans.Scan, tab: Bool) {
+        let request = ScanRequest(paths: scan.paths)
+        ready[request.id] = scan
+        host = tab ? front?.window : nil
+        openWindow?(request)
+    }
+
+    func take(_ request: ScanRequest) -> KeptScans.Scan? { ready.removeValue(forKey: request.id) }
+
+    func join(_ window: NSWindow) {
+        guard let host, host !== window, host.isVisible, !host.styleMask.contains(.utilityWindow) else { return }
+        self.host = nil
+        host.addTabbedWindow(window, ordered: .above)
     }
 
     func openPending(in session: Session) {
@@ -59,14 +89,16 @@ final class Router {
             return
         }
         let folders = files.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }.map(\.path)
-        if !folders.isEmpty { scan(folders, newWindow: !session.isBlank, in: session) }
-        else if let report = files.first, ["csv", "json"].contains(report.pathExtension.lowercased()) {
+        if !folders.isEmpty {
+            // A window that is busy gets a new tab.
+            if target != nil, !session.canReplace { openTab(folders) } else { scan(folders, newWindow: target == nil && !session.isBlank, in: session) }
+        } else if let report = files.first, ["csv", "json"].contains(report.pathExtension.lowercased()) {
             if session.isBlank { session.openReport(report) } else { session.error = String(localized: "Choose New Scan first, then open the report.") }
         } else { session.error = String(localized: "Drop a folder, a disk or a saved scan report.") }
     }
 
     func scan(_ paths: [String], newWindow: Bool, in session: Session? = nil) {
-        if !newWindow, let session = session ?? sessions.last { session.scan(paths) } else { openWindow?(ScanRequest(paths: paths)) }
+        if !newWindow, let session = session ?? sessions.last { session.reopen(paths) } else { openWindow?(ScanRequest(paths: paths)) }
     }
 }
 
@@ -115,6 +147,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 enum Main {
     static func main() {
+        // ssh starts the app to ask for a password.
+        if let status = SFTPScanner.answerQuestion() { exit(status) }
         do {
             try FreshInstall.finishIfRequested()
         } catch {
@@ -122,6 +156,8 @@ enum Main {
             NSAlert(error: error).runModal()
         }
         UserDefaults.standard.register(defaults: Preferences.defaults)
+        // Later versions have opensFresh.
+        if #unavailable(macOS 15) { UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows") }
         Background.quiet = CommandLine.arguments.contains("--background")
         if !Background.quiet, let status = CommandLineTool.run(Array(CommandLine.arguments.dropFirst())) { exit(status) }
         Localization.setDirection()
@@ -144,8 +180,7 @@ struct MacDirStatApp: App {
         }
         // High enough for New Scan with two disks and the note about Full Disk Access.
         .defaultSize(width: 1240, height: 900)
-        .restorationBehavior(.disabled)
-        .defaultLaunchBehavior(Background.quiet ? .suppressed : .automatic)
+        .opensFresh(suppressed: Background.quiet)
         // Folders from Finder go through the app delegate, so they don't open an extra window.
         .handlesExternalEvents(matching: [])
         .commands { AppCommands() }
@@ -155,15 +190,13 @@ struct MacDirStatApp: App {
 
         Window("Settings", id: "settings") { SettingsView().modifier(LanguageEnvironment()) }
             .defaultSize(width: 740, height: 620)
-            .restorationBehavior(.disabled)
-            .defaultLaunchBehavior(.suppressed)
+            .opensFresh(suppressed: true)
             .handlesExternalEvents(matching: [])
             .commandsRemoved()
 
         Window("About MacDirStat", id: "about") { AboutView().modifier(LanguageEnvironment()) }
             .windowResizability(.contentSize)
-            .restorationBehavior(.disabled)
-            .defaultLaunchBehavior(.suppressed)
+            .opensFresh(suppressed: true)
             .handlesExternalEvents(matching: [])
             .commandsRemoved()
     }
@@ -196,8 +229,12 @@ struct AppCommands: Commands {
             Button("Settings…") { openWindow(id: "settings") }.keyboardShortcut(",")
         }
         CommandGroup(after: .newItem) {
+            Button("New Tab") { Router.shared.openTab() }.keyboardShortcut("t")
+            Button("Open in New Tab") { if let session, let node = session.openable { session.openSeparately(node, tab: true) } }.disabled(session?.openable == nil)
+            Button("Open in New Window") { if let session, let node = session.openable { session.openSeparately(node, tab: false) } }.disabled(session?.openable == nil)
+            Divider()
             Button("Scan MTP Device…") { session?.sheet = .device }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
-            Button("Scan Cloud Storage…") { session?.connection = nil; session?.sheet = .cloud }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
+            Button("Scan Server…") { session?.connection = nil; session?.sheet = .cloud }.disabled(session == nil || session?.phase == .scanning || session?.activity != nil)
             Button("Scan Folder…") { chooseFolder() }.keyboardShortcut("o").disabled(session == nil || session?.phase == .scanning)
             Button("Open Report…") { session?.chooseReport() }.keyboardShortcut("o", modifiers: [.command, .shift]).disabled(session == nil || session?.phase == .scanning)
         }
@@ -207,7 +244,8 @@ struct AppCommands: Commands {
             Button("Save Permissions Report…") { session?.save(.permissions) }.disabled(session?.findings?.isEmpty != false)
             Divider()
             Button("Scan Again") { session?.rescan() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(session?.canRescan != true)
-            Button("Refresh Selection") { if let session { session.refresh(session.real) } }.keyboardShortcut("r").disabled(session?.canChange != true || session?.selection.isEmpty != false)
+            if ScanCache.isOn { Button("Scan Everything Again") { session?.rescan(everything: true) }.keyboardShortcut("r", modifiers: [.command, .shift, .option]).disabled(session?.canRescan != true) }
+            Button("Scan Selection Again") { if let session { session.refresh(session.real) } }.keyboardShortcut("r").disabled(session?.canChange != true || session?.selection.isEmpty != false)
         }
         CommandGroup(after: .pasteboard) {
             Button("Copy Path") { session?.copyPaths() }.keyboardShortcut("c", modifiers: [.command, .option]).disabled(session?.real.isEmpty != false)
@@ -215,6 +253,8 @@ struct AppCommands: Commands {
             Button("Search…") { session?.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .option]).disabled(session?.idle != true)
         }
         CommandGroup(before: .sidebar) {
+            Button("Command Palette…") { session?.showsPalette.toggle() }.keyboardShortcut("k").disabled(session == nil || session?.sheet != nil)
+            Divider()
             Picker("Show", selection: Binding(get: { session?.pane ?? .files }, set: { session?.pane = $0 })) {
                 ForEach(Array(Pane.allCases.enumerated()), id: \.element) { index, pane in
                     Text(LocalizedStringKey(pane.rawValue)).tag(pane).keyboardShortcut(KeyEquivalent(Character(String(index + 1))))
@@ -231,25 +271,30 @@ struct AppCommands: Commands {
             Divider()
         }
         CommandMenu("Clean Up") {
-            let ready = session?.removable.isEmpty == false
-            Button("Open") { session?.open() }.keyboardShortcut(.downArrow, modifiers: .command).disabled(session?.canOpen != true || session?.real.isEmpty != false)
-            Button("Quick Look") { session?.preview() }.keyboardShortcut("y").disabled(session?.canOpen != true || session?.real.isEmpty != false)
-            Button("Show in Finder") { session?.reveal() }.keyboardShortcut("r", modifiers: [.command, .option]).disabled(session?.canOpen != true || session?.real.isEmpty != false)
-            Button("Open in Terminal") { session?.openTerminal() }.disabled(session?.canOpen != true || session?.real.isEmpty != false)
+            // These act on what is visible, never on the selection of a scan behind another view.
+            let search = session?.tool.flatMap { CleanupKind(rawValue: $0.rawValue) }.map(CleanupSearch.shared), chosen = search?.selected ?? []
+            let ready = session?.tool == nil && session?.removable.isEmpty == false, deletes = ready || !chosen.isEmpty
+            Button("Open") { session?.open() }.keyboardShortcut(.downArrow, modifiers: .command).disabled(session?.tool != nil || session?.canOpen != true || session?.real.isEmpty != false)
+            Button("Quick Look") { session?.preview() }.keyboardShortcut("y").disabled(session?.tool != nil || session?.canOpen != true || session?.real.isEmpty != false)
+            Button("Show in Finder") { session?.reveal() }.keyboardShortcut("r", modifiers: [.command, .option]).disabled(session?.tool != nil || session?.canOpen != true || session?.real.isEmpty != false)
+            Button("Open in Terminal") { session?.openTerminal() }.disabled(session?.tool != nil || session?.canOpen != true || session?.real.isEmpty != false)
             Divider()
-            Button("Move to Trash…") { session?.trash() }.keyboardShortcut(.delete).disabled(!ready)
-            Button("Delete Immediately…") { session?.delete() }.keyboardShortcut(.delete, modifiers: [.command, .option]).disabled(!ready)
-            Button("Add to Deletion Queue") { session?.addToQueue() }.keyboardShortcut(.delete, modifiers: [.command, .control]).disabled(!ready)
+            Button("Move to Trash…") { if let search { search.ask(chosen, .trash) } else { session?.trash() } }.keyboardShortcut(.delete).disabled(!deletes)
+            Button("Delete Immediately…") { if let search { search.ask(chosen, .delete) } else { session?.delete() } }.keyboardShortcut(.delete, modifiers: [.command, .option]).disabled(!deletes)
+            Button("Add to Deletion Queue") { if let search { search.addToQueue(chosen) } else { session?.addToQueue() } }.keyboardShortcut(.delete, modifiers: [.command, .control]).disabled(!deletes)
+            Button("Put Back Last Deletion") { DeletionQueue.shared.putBack() }.disabled(DeletionQueue.shared.batches.isEmpty || DeletionQueue.shared.restoring)
             Button("Show Deletion Queue") { session?.tool = .queue }.keyboardShortcut("9").disabled(session == nil || DeletionQueue.shared.review.isEmpty)
             Divider()
             Button("Move To…") { session?.move() }.disabled(!ready)
-            Button("Empty Folder…") { session?.emptyFolder() }.disabled(session?.removable.contains { !$0.isLeaf } != true)
-            Button("Remove Empty Folders…") { session?.removeEmptyFolders() }.disabled(session?.canChange != true || session?.real.contains { !$0.isLeaf } != true)
+            Button("Empty Folder…") { session?.emptyFolder() }.disabled(session?.tool != nil || session?.removable.contains { !$0.isLeaf } != true)
+            Button("Remove Empty Folders…") { session?.removeEmptyFolders() }.disabled(session?.tool != nil || session?.canChange != true || session?.real.contains { !$0.isLeaf } != true)
             Divider()
             Button("Find Duplicates") { session?.findDuplicates() }.keyboardShortcut("d").disabled(session?.canChange != true)
             Button("Find Unused Files") { session?.findUnused() }.disabled(session?.canChange != true)
             Button("Compare With Previous Scan") { if let entry = session?.earlierScans.first { session?.compare(entry) } }.disabled(session?.idle != true || session?.earlierScans.isEmpty != false)
-            Button("Find App Leftovers") { session?.tool = .leftovers; LeftoverSearch.shared.run() }.disabled(session == nil)
+            ForEach(CleanupKind.allCases) { kind in
+                Button(LocalizedStringKey(kind.title)) { session?.tool = kind.tool }.disabled(session == nil)
+            }
             Button("Check Permissions") { session?.findPermissions() }.disabled(session?.idle != true || session?.tree?.isRemote == true)
             Button("Set Dates…") { session?.sheet = .dates }.disabled(!ready)
             Button("Remove Download Warning…") { session?.removeQuarantine() }.disabled(!ready)

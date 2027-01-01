@@ -1,5 +1,64 @@
 # MacDirStat versions
 
+## 1.3
+
+### New
+
+- Command Palette: press ⌘K to go to any command, setting, scan, folder or file. Drag its top row to move it, or an edge to resize it
+- Tabs: press ⌘T or click + in the toolbar to keep several scans in one window. Right-click a folder and choose Open in New Tab or Open in New Window to see it on its own, without another scan
+- Duplicates can also find photos that look nearly the same, such as bursts, edited versions and other sizes
+- See Finder tags in the lists, change them from the menu of an item and search for them
+- MacDirStat now also runs on macOS 14 and 15, with a design that fits those versions
+
+### Improved
+
+- Large scans use about a fifth less memory
+- More scans stay open for when you choose them again
+- History also shows folders that were only partly deleted
+- Full Disk Access stays on after future updates. After this update, turn it on one last time
+
+### Fixed
+
+- A folder was missing from History when you stopped its deletion at the last moment
+
+## 1.2
+
+### New
+
+- Free Up Space suggests what to delete until your goal, such as 20 GB, is reached
+- Uninstall Apps removes apps together with their settings, caches and data
+- Developer Cleanup finds build results, simulators, Docker images and packages that can be made again
+- Old Downloads finds installers, unpacked archives and downloads you no longer use
+- Duplicates can also find whole folders with the same contents
+- What Is This? explains known files and folders and whether they are safe to delete
+- See sizes by category, such as photos, videos, apps, documents and code
+- Undo puts back items that you moved to the Trash
+- Save searches in the sidebar
+- Protect folders so that MacDirStat never deletes, moves or changes anything in them, and optionally hide their contents in scans
+- Scan servers and storage devices over SSH (SFTP)
+- After a large update, MacDirStat shows what is new
+- History under Results shows the files and folders you deleted or moved to the Trash during this session
+
+### Improved
+
+- Scanning the same location again only reads the folders that changed. Turn this off in Settings, or choose Scan Everything Again
+- The tools under Clean Up open faster, also when their lists are long
+- The lists under Clean Up have their sections at the top, a search field, and a menu to sort and filter them
+- New start pages. Tools without options begin as soon as you open them
+- Change the smallest size and the time files weren’t used above the results, without searching again
+- The lists under Clean Up can also delete immediately, and select or deselect everything at once
+- Old Downloads can go by the last use or by the date a file was added
+- The same item can’t be in the deletion queue twice, and MacDirStat tells you when an item was already deleted, such as in Finder, and removes it from the list
+- A disk or folder opens at once if you scanned it less than 6 hours ago and MacDirStat stayed open
+- The toolbar only has buttons that do something in the open view
+- Smoother sliders
+
+### Fixed
+
+- Dropping a folder from Finder on the window scans it, and the blue border goes away
+- The progress bar stays full when a scan is done, and no longer jumps back to 0%
+- Looking for duplicates or old downloads no longer changes when files were last used
+
 ## 1.1.3
 
 ### Fixed

@@ -8,20 +8,19 @@ struct UnusedOptions: View {
     @AppStorage("unusedMonths") private var months = 12
 
     var body: some View {
-        Picker("Larger than", selection: $minimum) {
-            ForEach([10, 50, 100, 500, 1000], id: \.self) { Text(Format.size(Int64($0) * 1_000_000)).tag($0) }
-        }.fixedSize()
-        Picker("Not used for", selection: $months) {
-            Text("3 months").tag(3)
-            Text("6 months").tag(6)
-            Text("1 year").tag(12)
-            Text("2 years").tag(24)
-        }.fixedSize()
-        .onChange(of: minimum) { again() }
-        .onChange(of: months) { again() }
+        StepSlider(title: String(localized: "Not used for"), steps: Steps.months, name: Steps.month, value: $months).onChange(of: months) { session.optionsChanged() }
+        StepSlider(title: String(localized: "Larger than"), steps: Steps.unused, name: Steps.megabytes, value: $minimum).onChange(of: minimum) { session.optionsChanged() }
     }
+}
 
-    private func again() { if session.unused != nil { session.findUnused() } }
+struct UnusedOptionsButton: View {
+    let session: Session
+    @AppStorage("unusedMinimum") private var minimum = 100
+    @AppStorage("unusedMonths") private var months = 12
+
+    var body: some View {
+        OptionsButton(summary: Steps.month(months) + " · " + Steps.megabytes(minimum), all: [Steps.months.map(Steps.month).widest + " · " + Steps.unused.map(Steps.megabytes).widest]) { UnusedOptions(session: session) }
+    }
 }
 
 // MARK: Comparison
@@ -72,17 +71,16 @@ struct CompareView: View {
                 .overlay { if comparison.items.isEmpty { ContentUnavailableView("No differences", systemImage: "checkmark.circle", description: comparison.partial ? Text("Earlier scans only have items over 1 MB, so smaller changes don’t show.") : nil) } }
             }
         } else {
-            ContentUnavailableView {
-                Label("Compare two scans", systemImage: Pane.compare.icon)
-            } description: {
-                Text(entries.isEmpty ? String(localized: "See what grew, shrank, appeared or disappeared. MacDirStat keeps a copy of each scan, so after the next scan of this location you can compare them here. You can also use a saved report.")
-                     : String(localized: "See what grew, shrank, appeared or disappeared since an earlier scan of this location."))
-            } actions: {
-                if entries.isEmpty { chooser(entries).buttonStyle(.glassProminent) } else {
-                    Button("Compare With Previous Scan") { session.compare(entries[0]) }.buttonStyle(.glassProminent).disabled(!session.idle)
-                    chooser(entries)
+            let points = [String(localized: "Grew"), String(localized: "Shrank"), String(localized: "New"), String(localized: "Removed")]
+            if let previous = entries.first {
+                AutoStart(ready: session.idle, start: { session.compare(previous) }) {
+                    StartPage(icon: Pane.compare.icon, title: String(localized: "Compare two scans"), text: String(localized: "See what grew, shrank, appeared or disappeared since an earlier scan of this location."), points: points,
+                              button: String(localized: "Compare With Previous Scan"), start: { session.compare(previous) }) { chooser(entries) }
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                StartPage(icon: Pane.compare.icon, title: String(localized: "Compare two scans"), text: String(localized: "See what grew, shrank, appeared or disappeared. MacDirStat keeps a copy of each scan, so after the next scan of this location you can compare them here. You can also use a saved report."), points: points,
+                          button: String(localized: "Choose Report…"), buttonIcon: "doc", enabled: session.idle, start: session.compareReport)
+            }
         }
     }
 
@@ -105,121 +103,5 @@ struct CompareView: View {
 
     private func find(_ ids: Set<Difference.ID>, in items: [Difference]) -> [Difference] {
         items.flatMap { (ids.contains($0.id) ? [$0] : []) + find(ids, in: $0.children ?? []) }
-    }
-}
-
-// MARK: App leftovers
-
-@MainActor @Observable
-final class LeftoverSearch {
-    static let shared = LeftoverSearch()
-    private(set) var apps: [Leftover]?
-    private(set) var searching = false
-    var chosen = Set<String>()
-
-    func run() {
-        guard !searching else { return }
-        searching = true
-        chosen = []
-        Task {
-            apps = await Task.detached(priority: .userInitiated) { Leftovers.find(installed: Leftovers.installed(), progress: TaskProgress()) }.value
-            searching = false
-        }
-    }
-
-    // Takes deleted items out of the list.
-    func update() {
-        guard let old = apps else { return }
-        apps = old.compactMap { app in
-            var app = app
-            app.items.removeAll { !Cleanup.exists($0.path) }
-            return app.items.isEmpty ? nil : app
-        }
-        chosen.formIntersection(apps!.map(\.id))
-    }
-
-    var requests: [DeletionQueue.Request] {
-        (apps ?? []).filter { chosen.contains($0.id) }.flatMap(\.items).map { .init(path: $0.path, folder: $0.folder, size: $0.size, count: $0.count + 1) }
-    }
-}
-
-struct LeftoversView: View {
-    @Bindable private var search = LeftoverSearch.shared
-
-    var body: some View {
-        Group {
-            if search.searching {
-                VStack(spacing: 12) { ProgressView(); Text("Looking for files of deleted apps…").foregroundStyle(.secondary) }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let apps = search.apps, !apps.isEmpty { list(apps) } else {
-                ContentUnavailableView {
-                    Label(search.apps == nil ? String(localized: "Find files of deleted apps") : String(localized: "No leftovers"), systemImage: search.apps == nil ? "puzzlepiece.extension" : "checkmark.circle")
-                } description: {
-                    Text("Deleting an app leaves its settings, caches and data in your Library folder. MacDirStat looks for files whose app isn’t on this Mac.")
-                } actions: { Button(search.apps == nil ? String(localized: "Find Leftovers") : String(localized: "Search Again")) { search.run() }.buttonStyle(.glassProminent) }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .onChange(of: DeletionQueue.shared.revision) { search.update() }
-    }
-
-    private func list(_ apps: [Leftover]) -> some View {
-        let chosen = apps.filter { search.chosen.contains($0.id) }
-        return VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(chosen.isEmpty ? Format.count(apps.count, "app") + " · " + Format.size(apps.reduce(0) { $0 + $1.size })
-                     : String(localized: "\(Format.count(chosen.count, "app")) selected · \(Format.size(chosen.reduce(0) { $0 + $1.size }))")).foregroundStyle(.secondary).monospacedDigit()
-                Spacer()
-                Button("Search Again", systemImage: "arrow.clockwise") { search.run() }.labelStyle(.iconOnly).help("Search Again")
-                Button("Add to Deletion Queue") { DeletionQueue.shared.add(search.requests, .trash, review: true); search.chosen = [] }.disabled(chosen.isEmpty)
-                Button("Move to Trash…") { trash(chosen) }.buttonStyle(.glassProminent).disabled(chosen.isEmpty)
-            }.padding(.horizontal, 16).padding(.vertical, 8)
-            List {
-                section(String(localized: "App not found"), apps.filter { !$0.uncertain })
-                section(String(localized: "Check first: may still be in use"), apps.filter(\.uncertain))
-            }.scrollContentBackground(.hidden)
-            Text("Look through the files before you delete them. Apps on disks that aren’t connected also seem deleted, and an app you install again starts without its old settings.")
-                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder private func section(_ title: String, _ apps: [Leftover]) -> some View {
-        if !apps.isEmpty {
-            Section(title) {
-                ForEach(apps) { app in
-                    DisclosureGroup {
-                        ForEach(app.items) { item in
-                            HStack(spacing: 8) {
-                                Image(nsImage: Icons.image(path: item.path, folder: item.folder)).resizable().frame(width: 16, height: 16)
-                                Text((item.path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 8)
-                                Text(Format.size(item.size)).foregroundStyle(.secondary).monospacedDigit()
-                            }
-                            .help(item.path)
-                            .contextMenu { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)]) } }
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Toggle(app.name, isOn: Binding(get: { search.chosen.contains(app.id) }, set: { if $0 { search.chosen.insert(app.id) } else { search.chosen.remove(app.id) } })).labelsHidden().toggleStyle(.checkbox)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(app.name).fontWeight(.medium)
-                                Text(app.id).font(.caption).foregroundStyle(.secondary)
-                                if app.uncertain {
-                                    Text(app.shared ? "The developer has other apps on this Mac." : "Changed in the last 30 days.").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer(minLength: 8)
-                            Text(Format.date(app.modified)).font(.caption).foregroundStyle(.secondary).help("Last change")
-                            Text(Format.size(app.size)).monospacedDigit().frame(minWidth: 70, alignment: .trailing)
-                        }.padding(.vertical, 3)
-                    }
-                }
-            }
-        }
-    }
-
-    private func trash(_ apps: [Leftover]) {
-        let names = apps.prefix(8).map { "• " + $0.name + " (" + $0.id + ")" }.joined(separator: "\n") + (apps.count > 8 ? "\n" + String(localized: "And \(apps.count - 8) more.") : "")
-        guard Session.confirm(String(localized: "Move the files of these apps to the Trash?"), names + "\n\n" + String(localized: " The space becomes available when you empty the Trash.").trimmingCharacters(in: .whitespaces), String(localized: "Move to Trash")) else { return }
-        DeletionQueue.shared.add(search.requests, .trash)
     }
 }

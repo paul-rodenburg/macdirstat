@@ -12,6 +12,8 @@ final class DeletionQueue {
     struct Item: Identifiable {
         let id: Int
         let path: String
+        // The same for every path that leads to this item, so it can't be in the list twice.
+        let key: String
         let name: String
         let folder: Bool
         let size: Int64
@@ -20,6 +22,8 @@ final class DeletionQueue {
         let identity: DeletionJob.Identity?
         // Came from the review list, and returns there when the deletion is stopped.
         let reviewed: Bool
+        // Items that were deleted together are also put back together.
+        var batch: Int
         var mode: DeletionJob.Mode
         var state: State
         // Moving to the Trash is a single step, however much is inside.
@@ -33,6 +37,17 @@ final class DeletionQueue {
         let count: Int
     }
 
+    struct Record: Identifiable {
+        let item: Item
+        let date = Date()
+        var restored = false
+        // The files and folders that were deleted before the deletion of a folder stopped or failed.
+        var part: Int?
+        var id: Int { item.id }
+    }
+
+    // Append-only for the lifetime of the app. Undo refers to the original event, even if a path is reused.
+    private(set) var history: [Record] = []
     private(set) var items: [Item] = []
     private(set) var current: Item?
     // Files and folders removed from the current item, and from everything since the queue last was empty.
@@ -43,6 +58,19 @@ final class DeletionQueue {
     private(set) var revision = 0
     // Failures that nobody has looked at yet.
     var unseen = 0
+
+    // Items in the Trash that can be put back, the newest last.
+    typealias Move = (index: Int, place: Trashed)
+    final class Batch {
+        let items: [Move]
+        init(_ items: [Move]) { self.items = items }
+    }
+    private(set) var batches: [Batch] = []
+    // The last batch, for as long as the bar offers to put it back.
+    private(set) var offered: Batch?
+    private(set) var restoring = false
+    @ObservationIgnored private var moved = [Int: [Move]]()
+    @ObservationIgnored private var undoManagers = [Int: UndoManager]()
 
     // What deleting everything in the review list frees, or nil while that is being measured.
     private(set) var reclaim: Reclaim.Result?
@@ -70,6 +98,11 @@ final class DeletionQueue {
         return min(1, Double(finished + min(removed, current.steps)) / Double(total))
     }
 
+    // The newest first.
+    func records(_ search: String) -> [Record] {
+        (search.isEmpty ? history : history.filter { $0.item.path.localizedStandardContains(search) }).reversed()
+    }
+
     // MARK: Lookup
 
     private static func covered(_ path: String, by paths: Set<String>) -> Bool {
@@ -90,8 +123,8 @@ final class DeletionQueue {
 
     private func updated() {
         // The Trash folder itself stays, so it isn't marked as being deleted.
-        active = Set(pending.filter { $0.mode != .emptyTrash }.map(\.path))
-        held = Set(review.map(\.path))
+        active = Set(pending.filter { $0.mode != .emptyTrash }.flatMap { [$0.path, $0.key] })
+        held = Set(review.flatMap { [$0.path, $0.key] })
         parents = []
         for path in active {
             var parent = (path as NSString).deletingLastPathComponent
@@ -119,16 +152,32 @@ final class DeletionQueue {
 
     // MARK: Changes
 
+    // Empty folder cleanup uses rmdir directly, outside the queue.
+    func recordEmptyFolders(_ paths: [String]) {
+        for path in paths {
+            next += 1
+            let item = Item(id: next, path: path, key: path, name: (path as NSString).lastPathComponent, folder: true, size: 0,
+                            count: 1, identity: nil, reviewed: false, batch: next, mode: .delete, state: .done)
+            history.append(Record(item: item))
+        }
+    }
+
     func add(_ requests: [Request], _ mode: DeletionJob.Mode, review: Bool = false) {
-        let fresh = requests.filter { !isDeleting($0.path) && !(review && isInReview($0.path)) }
+        // Another view can give the same item with another path, or a folder together with something inside it.
+        let keyed = requests.map { (request: $0, key: Cleanup.place($0.path)) }, all = Set(keyed.map(\.key))
+        var seen = Set<String>()
+        let fresh = keyed.filter { request, key in
+            !isDeleting(key) && !(review && isInReview(key)) && !Self.covered((key as NSString).deletingLastPathComponent, by: all) && seen.insert(key).inserted
+        }
         guard !fresh.isEmpty else { return }
         // A folder replaces the items inside it that were waiting for review.
-        let paths = Set(fresh.map(\.path))
-        items.removeAll { $0.state == .review && Self.covered($0.path, by: paths) }
-        for request in fresh {
+        items.removeAll { $0.state == .review && Self.covered($0.key, by: seen) }
+        let batch = next + 1
+        undoManagers[batch] = Router.shared.undoManager
+        for (request, key) in fresh {
             next += 1
-            items.append(Item(id: next, path: request.path, name: (request.path as NSString).lastPathComponent, folder: request.folder, size: request.size,
-                              count: request.count, identity: DeletionJob.Identity(request.path), reviewed: review, mode: mode, state: review ? .review : .waiting))
+            items.append(Item(id: next, path: request.path, key: key, name: (request.path as NSString).lastPathComponent, folder: request.folder, size: request.size,
+                              count: request.count, identity: DeletionJob.Identity(request.path), reviewed: review, batch: batch, mode: mode, state: review ? .review : .waiting))
             if !review { total += items.last!.steps }
         }
         updated()
@@ -138,7 +187,7 @@ final class DeletionQueue {
     func emptyTrash() {
         guard !items.contains(where: { $0.mode == .emptyTrash && ($0.state == .waiting || $0.state == .running) }) else { return }
         next += 1
-        items.append(Item(id: next, path: NSHomeDirectory() + "/.Trash", name: String(localized: "Trash"), folder: true, size: 0, count: 1, identity: nil, reviewed: false, mode: .emptyTrash, state: .waiting))
+        items.append(Item(id: next, path: NSHomeDirectory() + "/.Trash", key: NSHomeDirectory() + "/.Trash", name: String(localized: "Trash"), folder: true, size: 0, count: 1, identity: nil, reviewed: false, batch: next, mode: .emptyTrash, state: .waiting))
         total += 1
         updated()
         start()
@@ -146,8 +195,11 @@ final class DeletionQueue {
 
     // Starts the reviewed items after a last confirmation in the queue.
     func startReview(_ mode: DeletionJob.Mode) {
+        next += 1
+        undoManagers[next] = Router.shared.undoManager
         for index in items.indices where items[index].state == .review {
             items[index].mode = mode
+            items[index].batch = next
             items[index].state = .waiting
             total += items[index].steps
         }
@@ -160,6 +212,19 @@ final class DeletionQueue {
         for item in items where ids.contains(item.id) && item.state == .waiting { total -= item.steps }
         items.removeAll { ids.contains($0.id) && $0.state != .running }
         updated()
+    }
+
+    // Takes items that something else deleted out of every list.
+    func forget(_ paths: Set<String>) {
+        items.removeAll { $0.state == .review && paths.contains($0.path) }
+        updated()
+        // When a whole folder was deleted, it leaves the lists too, and not only the item inside it.
+        var gone = paths
+        for path in paths {
+            var parent = (path as NSString).deletingLastPathComponent
+            while parent.count > 1, !Cleanup.exists(parent), gone.insert(parent).inserted { parent = (parent as NSString).deletingLastPathComponent }
+        }
+        Router.shared.deleted(Array(gone), changed: [])
     }
 
     func clearResults() {
@@ -193,6 +258,7 @@ final class DeletionQueue {
             // Failures stay until somebody has seen them.
             if unseen == 0 { clearResults() }
             deliver()
+            undoManagers = [:]
             activity.map(ProcessInfo.processInfo.endActivity)
             activity = nil
             // The last window was closed while the deletion went on.
@@ -222,14 +288,61 @@ final class DeletionQueue {
         removed = 0
         if let index = items.firstIndex(where: { $0.id == item.id }) {
             switch outcome {
-            case .done: items[index].state = .done
+            case .done:
+                items[index].state = .done
+                if job.didRemove {
+                    if let place = job.moved { moved[item.batch, default: []].append((history.count, place)) }
+                    history.append(Record(item: items[index]))
+                }
             case .stopped: items[index].state = .stopped
             case .failed(let message): items[index].state = .failed(message); unseen += 1
             }
+            if outcome != .done, item.mode == .delete, job.removed > 0 { history.append(Record(item: items[index], part: job.removed)) }
         }
+        if item.mode == .emptyTrash, outcome == .done { batches = []; offered = nil }
+        if !items.contains(where: { $0.batch == item.batch && $0.state == .waiting }), let list = moved.removeValue(forKey: item.batch) { offer(Batch(list), undoManagers[item.batch]) }
         if item.mode != .emptyTrash { if Cleanup.exists(item.path) { changed.insert(item.path) } else { gone.append(item.path) } }
         if item.mode != .delete { changed.insert(NSHomeDirectory() + "/.Trash") }
         if Date().timeIntervalSince(delivered) > pause { deliver(last: false) }
+    }
+
+    // MARK: Undo
+
+    private func offer(_ batch: Batch, _ manager: UndoManager?) {
+        batches = (batches + [batch]).suffix(20)
+        offered = batch
+        manager?.registerUndo(withTarget: batch) { batch in MainActor.assumeIsolated { DeletionQueue.shared.putBack(batch) } }
+        manager?.setActionName(String(localized: "Move to Trash"))
+        Task {
+            try? await Task.sleep(for: .seconds(15))
+            if offered === batch { offered = nil }
+        }
+    }
+
+    func dismissOffer() { offered = nil }
+
+    // Moves the items from the Trash to where they were.
+    func putBack(_ batch: Batch? = nil) {
+        guard !restoring, let batch = batch ?? batches.last, let index = batches.firstIndex(where: { $0 === batch }) else { return }
+        batches.remove(at: index)
+        if offered === batch { offered = nil }
+        restoring = true
+        // A folder comes back before the items that left it earlier.
+        let list = Array(batch.items.reversed())
+        Task {
+            let (restored, problems) = await Task.detached(priority: .userInitiated) {
+                var restored = [Int](), problems = [String]()
+                for (index, place) in list {
+                    do { try place.putBack(); restored.append(index) } catch { problems.append(error.localizedDescription) }
+                }
+                return (restored, problems)
+            }.value
+            for index in restored { history[index].restored = true }
+            restoring = false
+            revision += 1
+            Router.shared.deleted([], changed: Set(list.map { ($0.place.path as NSString).deletingLastPathComponent } + [NSHomeDirectory() + "/.Trash"]))
+            if !problems.isEmpty { Router.shared.report(problems.prefix(5).joined(separator: "\n") + (problems.count > 5 ? String(localized: "\nand \(problems.count - 5) more") : "")) }
+        }
     }
 
     // Recalculating a scan of a whole disk takes a moment, so many small deletions are combined.
@@ -244,13 +357,35 @@ final class DeletionQueue {
     }
 }
 
+// Another view, Finder or an app can delete something that a list still shows.
+@MainActor
+enum Missing {
+    // Replaced in tests, because a panel would wait for a click.
+    static var tell: ([String]) -> Void = { names in
+        let alert = NSAlert()
+        alert.messageText = names.count == 1 ? String(localized: "“\(names[0])” no longer exists") : String(localized: "Some items no longer exist")
+        alert.informativeText = names.count == 1 ? String(localized: "It was already deleted or moved, so MacDirStat removed it from the list.")
+            : String(localized: "They were already deleted or moved, so MacDirStat removed them from the list.") + "\n\n" + names.prefix(8).map { "• " + $0 }.joined(separator: "\n") + (names.count > 8 ? "\n" + String(localized: "And \(names.count - 8) more.") : "")
+        alert.runModal()
+    }
+
+    // Call this before a deletion. Returns the paths that are gone, after the person heard about them.
+    static func check(_ items: [(path: String, name: String)]) -> Set<String> {
+        let gone = items.filter { !Cleanup.exists($0.path) }
+        guard !gone.isEmpty else { return [] }
+        DeletionQueue.shared.forget(Set(gone.map(\.path)))
+        tell(gone.map(\.name))
+        return Set(gone.map(\.path))
+    }
+}
+
 // Stays visible in every view while something is being deleted.
 struct DeletionBar: View {
     private let queue = DeletionQueue.shared
     @State private var details = false
 
     var body: some View {
-        if queue.running || queue.unseen > 0 {
+        if queue.running || queue.unseen > 0 || queue.offered != nil {
             HStack(spacing: 12) {
                 if let item = queue.current {
                     Image(systemName: "trash").foregroundStyle(.secondary)
@@ -264,6 +399,12 @@ struct DeletionBar: View {
                     }
                     if queue.pending.count + queue.results.count > 1 { detailsButton }
                     if item.mode == .delete || queue.pending.count > 1 { Button("Stop") { queue.stop() } }
+                } else if queue.unseen == 0, let batch = queue.offered {
+                    Image(systemName: "trash").foregroundStyle(.secondary)
+                    Text(batch.items.count == 1 ? String(localized: "Moved “\((batch.items[0].place.path as NSString).lastPathComponent)” to the Trash") : String(localized: "Moved \(Format.count(batch.items.count, "item")) to the Trash")).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Undo") { queue.putBack(batch) }
+                    Button("Dismiss", systemImage: "xmark") { queue.dismissOffer() }.labelStyle(.iconOnly).buttonStyle(.borderless)
                 } else {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     Text("Some items couldn’t be deleted.")
@@ -333,7 +474,7 @@ struct DeletionQueueView: View {
                 }.fixedSize()
                 Button("Remove from Queue") { queue.remove(selection); selection = [] }
                     .disabled(!review.contains { selection.contains($0.id) })
-                Button("Start Deletion…") { start(review) }.buttonStyle(.glassProminent)
+                Button("Start Deletion…") { start(review) }.glassButton(prominent: true)
             }.padding(.horizontal, 16).padding(.vertical, 8)
             if let result = queue.reclaim, let text = shared(result) {
                 Label(text, systemImage: "square.on.square").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -360,6 +501,8 @@ struct DeletionQueueView: View {
     }
 
     private func start(_ items: [DeletionQueue.Item]) {
+        let gone = Missing.check(items.map { ($0.path, $0.name) }), items = items.filter { !gone.contains($0.path) }
+        guard !items.isEmpty else { return }
         let size = Format.size(items.reduce(0) { $0 + $1.size })
         let names = items.prefix(5).map { "• " + $0.name }.joined(separator: "\n") + (items.count > 5 ? "\n" + String(localized: "And \(items.count - 5) more.") : "")
         let summary = String(localized: "Total: \(Format.count(items.count, "item")), \(size).") + (queue.reclaim.map { " " + String(localized: "Frees \(Format.size($0.freed)).") } ?? "")
@@ -371,8 +514,38 @@ struct DeletionQueueView: View {
     }
 }
 
+struct DeletionHistoryView: View {
+    private let queue = DeletionQueue.shared
+    @State private var search = ""
+
+    var body: some View {
+        if queue.history.isEmpty {
+            StartPage(icon: "clock", title: String(localized: "No deletions yet"),
+                      text: String(localized: "Files and folders you delete in MacDirStat appear here until you quit the app."))
+        } else {
+            let records = queue.records(search)
+            List(records) { record in
+                DeletionRow(item: record.item, date: record.date, restored: record.restored, part: record.part)
+                    .help(record.item.path)
+                    .contextMenu {
+                        Button("Copy Path") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(record.item.path, forType: .string)
+                        }
+                    }
+            }
+            .scrollContentBackground(.hidden)
+            .overlay { if records.isEmpty { ContentUnavailableView.search(text: search) } }
+            .searchable(text: $search, placement: .toolbar, prompt: "Search")
+        }
+    }
+}
+
 struct DeletionRow: View {
     let item: DeletionQueue.Item
+    var date: Date?
+    var restored = false
+    var part: Int?
     private var queue: DeletionQueue { .shared }
 
     var body: some View {
@@ -389,14 +562,29 @@ struct DeletionRow: View {
                 }
             }
             Spacer(minLength: 8)
-            if item.size > 0 { Text(Format.size(item.size)).monospacedDigit().foregroundStyle(.secondary) }
-            switch item.state {
+            if item.size > 0, part == nil { Text(Format.size(item.size)).monospacedDigit().foregroundStyle(.secondary) }
+            if let part {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Label("Partly deleted", systemImage: "circle.lefthalf.filled").foregroundStyle(.orange).help(String(localized: "\(part.formatted()) of \(max(part, item.count).formatted()) items"))
+                    if let date { Text(date, format: .dateTime.day().month().hour().minute().second()).font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                }
+            } else { switch item.state {
             case .review, .waiting: Button("Remove from Queue", systemImage: "xmark.circle.fill") { queue.remove([item.id]) }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Remove from Queue")
             case .running: EmptyView()
-            case .done: Label(item.mode == .delete ? String(localized: "Deleted") : item.mode == .trash ? String(localized: "Moved to Trash") : String(localized: "Emptied"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case .done:
+                VStack(alignment: .trailing, spacing: 2) {
+                    if restored {
+                        Label("Restored", systemImage: "arrow.uturn.backward.circle.fill").foregroundStyle(.secondary)
+                    } else {
+                        Label(item.mode == .delete ? String(localized: "Deleted") : item.mode == .trash ? String(localized: "Moved to Trash") : String(localized: "Emptied"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
+                    if let date {
+                        Text(date, format: .dateTime.day().month().hour().minute().second()).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
             case .stopped: Label("Stopped", systemImage: "stop.circle").foregroundStyle(.secondary)
             case .failed: Label("Failed", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            }
+            } }
         }.padding(.vertical, 3).tag(item.id)
     }
 }

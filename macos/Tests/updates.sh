@@ -9,7 +9,7 @@ openssl rand -base64 32 > "$tmp/key"
 printf 'Test release\n' > "$tmp/notes"
 image="$tmp/MacDirStat-1.1.0-macOS.dmg"
 printf 'image' > "$image"
-/bin/bash appcast.sh "$signer" "$image" "$tmp/notes" "$tmp/appcast.xml" 1.1 1.1.0 26.0 1.1 --ed-key-file "$tmp/key"
+/bin/bash appcast.sh "$signer" "$image" "$tmp/notes" "$tmp/appcast.xml" 1.1 1.1.0 14.0 1.1 --ed-key-file "$tmp/key"
 url="$(xmllint --xpath 'string(//enclosure/@url)' "$tmp/appcast.xml")"
 test "$url" = https://github.com/paul-rodenburg/macdirstat/releases/download/1.1/MacDirStat-1.1.0-macOS.dmg
 test "$(xmllint --xpath 'string(//item/*[local-name()="shortVersionString"])' "$tmp/appcast.xml")" = 1.1

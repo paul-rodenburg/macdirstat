@@ -10,6 +10,26 @@ struct Leftover: Identifiable, Sendable {
         var count = 0
         var modified: Int64 = 0
         var id: String { path }
+
+        // Measures several items at once. Those that don't exist are left out.
+        static func measure(_ paths: [String]) -> [String: Item] {
+            var result = [String: Item](), folders = [String]()
+            for path in Set(paths) {
+                var info = stat()
+                guard lstat(path, &info) == 0 else { continue }
+                if info.st_mode & S_IFMT == S_IFDIR { folders.append(path) }
+                else { result[path] = Item(path: path, folder: false, size: Int64(info.st_blocks) * 512, modified: Int64(info.st_mtimespec.tv_sec)) }
+            }
+            guard !folders.isEmpty else { return result }
+            let tree = Scanner(folders).run()
+            for path in folders {
+                guard let node = tree.find(path) else { continue }
+                var newest = node.modified
+                node.visit { if $0.isLeaf { newest = max(newest, $0.modified) } }
+                result[path] = Item(path: path, folder: true, size: node.physical, count: node.items, modified: newest)
+            }
+            return result
+        }
     }
     // The bundle identifier, such as com.example.Editor.
     let id: String
@@ -25,9 +45,9 @@ struct Leftover: Identifiable, Sendable {
 }
 
 enum Leftovers {
-    private static let places = ["Application Support", "Caches", "Preferences", "Containers", "Group Containers", "Saved Application State", "HTTPStorages",
+    static let places = ["Application Support", "Caches", "Preferences", "Containers", "Group Containers", "Saved Application State", "HTTPStorages",
                                  "WebKit", "Logs", "Cookies", "LaunchAgents", "Application Scripts"]
-    private static let endings = [".plist", ".savedState", ".binarycookies"]
+    static let endings = [".plist", ".savedState", ".binarycookies"]
     // Parts of an identifier that don’t name the app.
     private static let generic: Set<String> = ["app", "client", "mac", "macos", "osx", "desktop", "helper", "agent", "main", "application", "electron", "launcher", "updater", "stable", "beta",
                                               "cache", "network", "plugins", "plugin", "shared"]
@@ -36,6 +56,22 @@ enum Leftovers {
 
     // Lowercase identifiers of every app that macOS knows, also outside the Applications folder.
     static func installed(home: String = NSHomeDirectory()) -> Set<String> {
+        var result = Set<String>()
+        for path in apps(home: home) { if let id = Bundle(path: path)?.bundleIdentifier { result.insert(id.lowercased()) } }
+        // Background programs can run without an app.
+        for folder in [home + "/Library/LaunchAgents", "/Library/LaunchAgents", "/Library/LaunchDaemons"] {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] where name.hasSuffix(".plist") {
+                guard let info = NSDictionary(contentsOfFile: folder + "/" + name), let program = info["Program"] as? String ?? (info["ProgramArguments"] as? [String])?.first,
+                      Cleanup.exists(program), let label = info["Label"] as? String else { continue }
+                result.insert(label.lowercased())
+            }
+        }
+        for app in NSWorkspace.shared.runningApplications { if let id = app.bundleIdentifier { result.insert(id.lowercased()) } }
+        if let id = Bundle.main.bundleIdentifier { result.insert(id.lowercased()) }
+        return result
+    }
+
+    static func apps(home: String = NSHomeDirectory()) -> Set<String> {
         var paths = Set<String>()
         if let query = MDQueryCreate(nil, "kMDItemContentTypeTree == 'com.apple.application'" as CFString, nil, nil), MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) {
             for index in 0..<MDQueryGetResultCount(query) {
@@ -52,21 +88,7 @@ enum Leftovers {
                 }
             }
         }
-        var result = Set<String>()
-        for path in paths where !path.contains("/.Trash/") {
-            if let id = Bundle(path: path)?.bundleIdentifier { result.insert(id.lowercased()) }
-        }
-        // Background programs can run without an app.
-        for folder in [home + "/Library/LaunchAgents", "/Library/LaunchAgents", "/Library/LaunchDaemons"] {
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] where name.hasSuffix(".plist") {
-                guard let info = NSDictionary(contentsOfFile: folder + "/" + name), let program = info["Program"] as? String ?? (info["ProgramArguments"] as? [String])?.first,
-                      Cleanup.exists(program), let label = info["Label"] as? String else { continue }
-                result.insert(label.lowercased())
-            }
-        }
-        for app in NSWorkspace.shared.runningApplications { if let id = app.bundleIdentifier { result.insert(id.lowercased()) } }
-        if let id = Bundle.main.bundleIdentifier { result.insert(id.lowercased()) }
-        return result
+        return paths.filter { !$0.contains("/.Trash/") }
     }
 
     // The bundle identifier in the name of a file or folder, or nil if the name is something else.
@@ -125,17 +147,7 @@ enum Leftovers {
                 let title = name(id).lowercased()
                 paths += plain.filter { title.count > 3 && ($0 as NSString).lastPathComponent.lowercased() == title }
             }
-            var items = [Leftover.Item]()
-            for path in paths {
-                var info = stat()
-                guard lstat(path, &info) == 0 else { continue }
-                if info.st_mode & S_IFMT == S_IFDIR {
-                    let tree = Scanner([path]).run()
-                    var newest = tree.root.modified
-                    tree.root.visit { if $0.isLeaf { newest = max(newest, $0.modified) } }
-                    items.append(.init(path: path, folder: true, size: tree.root.physical, count: tree.root.items, modified: newest))
-                } else { items.append(.init(path: path, folder: false, size: Int64(info.st_blocks) * 512, modified: Int64(info.st_mtimespec.tv_sec))) }
-            }
+            let items = Array(Leftover.Item.measure(paths).values)
             guard let newest = items.map(\.modified).max() else { continue }
             let recent = Double(newest) > now.timeIntervalSince1970 - 30 * 86_400
             result.append(Leftover(id: id, name: name(id), shared: shared, recent: recent, items: items.sorted { $0.size > $1.size }))

@@ -220,7 +220,7 @@ enum Reports {
             else { throw AppError(String(localized: "The report contains an unsupported item.")) }
             if kind == .computer {
                 guard root == nil else { throw AppError(String(localized: "The report contains an invalid row.")) }
-                root = Node("", .computer)
+                root = Node.make("", .computer)
                 open = [(root!, "")]
                 return
             }
@@ -240,7 +240,7 @@ enum Reports {
             // Windows reports use backslashes.
             let separator = path.utf8.first == UInt8(ascii: "/") || !path.utf8.contains(UInt8(ascii: "\\")) ? "/" : "\\"
             let trimmed = path.utf8.count > 1 && path.utf8.last == separator.utf8.first ? String(path.dropLast()) : path
-            let node = Node(isRoot ? trimmed : trimmed.dropping(parent!.prefix), kind)
+            let node = Node.make(isRoot ? trimmed : trimmed.dropping(parent!.prefix), kind)
             guard isRoot || !node.name.isEmpty else { throw AppError(String(localized: "The report contains an invalid row.")) }
             node.logical = logical
             node.physical = physical
@@ -272,6 +272,14 @@ enum Reports {
         func finish() -> FileTree? {
             guard let root else { return nil }
             let tree = FileTree(root: root, extensions: extensions, links: links)
+            // A protected folder only has its size in the report.
+            root.visit { node in
+                guard node.kind == .folder || node.kind == .volume, node.children.isEmpty, node.logical > 0 || node.physical > 0 else { return }
+                let contents = Node.make("", .file)
+                (contents.parent, contents.logical, contents.physical) = (node, node.logical, node.physical)
+                node.flags.insert(.sealed)
+                tree.setContents(node, [contents])
+            }
             // The report stores the unknown part, so add the file sizes to get the total.
             withLargeStack { tree.recompute(logical: false, free: false, unknown: false) }
             for (id, space) in spaces {

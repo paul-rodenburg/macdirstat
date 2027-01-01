@@ -6,13 +6,13 @@ import UniformTypeIdentifiers
 enum Icons {
     private static var cache = [String: NSImage]()
     static func image(path: String, folder: Bool) -> NSImage {
-        let node = Node(path, folder ? .folder : .file)
+        let node = Node.make(path, folder ? .folder : .file)
         return image(node)
     }
 
     static func image(_ node: Node) -> NSImage {
         if node.kind == .volume, node.name.contains("://") {
-            return NSImage(systemSymbolName: node.name.hasPrefix("mtp://") ? "cable.connector" : "cloud", accessibilityDescription: nil)!
+            return NSImage(systemSymbolName: node.name.hasPrefix("mtp://") ? "cable.connector" : node.name.hasPrefix("sftp://") ? "server.rack" : "cloud", accessibilityDescription: nil)!
         }
         let suffix = Node.fileExtension(node.name)
         let key: String
@@ -127,9 +127,10 @@ struct FileOutline: View {
     let session: Session
     let content: OutlineView.Content
     let pane: Pane
+    var thumbnails = false
 
     // An existing list doesn’t rearrange its columns when the reading direction changes.
-    var body: some View { OutlineView(session: session, content: content, pane: pane).id(Localization.shared.state.rightToLeft) }
+    var body: some View { OutlineView(session: session, content: content, pane: pane, thumbnails: thumbnails).id(Localization.shared.state.rightToLeft) }
 }
 
 struct OutlineView: NSViewRepresentable {
@@ -144,14 +145,16 @@ struct OutlineView: NSViewRepresentable {
     let selection: [Node]
     let marks: Int
     let language: String
+    let thumbnails: Bool
 
-    init(session: Session, content: Content, pane: Pane) {
+    init(session: Session, content: Content, pane: Pane, thumbnails: Bool = false) {
+        self.thumbnails = thumbnails
         self.session = session
         self.content = content
         self.pane = pane
         revision = session.revision
         selection = session.selection
-        marks = DeletionQueue.shared.revision
+        marks = DeletionQueue.shared.revision + TagCache.shared.revision
         language = Localization.shared.state.code
     }
 
@@ -165,7 +168,7 @@ struct OutlineView: NSViewRepresentable {
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(session) }
+    func makeCoordinator() -> Coordinator { Coordinator(session, thumbnails) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let outline = Outline()
@@ -193,7 +196,7 @@ struct OutlineView: NSViewRepresentable {
         outline.autosaveTableColumns = true
         outline.style = .inset
         outline.rowSizeStyle = .custom
-        outline.rowHeight = 24
+        outline.rowHeight = thumbnails ? 48 : 24
         outline.usesAlternatingRowBackgroundColors = false
         outline.allowsMultipleSelection = true
         outline.columnAutoresizingStyle = .noColumnAutoresizing
@@ -246,13 +249,16 @@ struct OutlineView: NSViewRepresentable {
         private var shown: Node?
         private var sorted = [ObjectIdentifier: [AnyObject]]()
         private var expanded = Set<String>()
+        private var scanning = false
         private var updating = false
         private var isTree = false
         // Folders whose contents can still change, because the scan is running.
         private var growing = Set<ObjectIdentifier>()
         private var chosen = Set<ObjectIdentifier>()
 
-        init(_ session: Session) { self.session = session }
+        private let thumbnails: Bool
+
+        init(_ session: Session, _ thumbnails: Bool) { (self.session, self.thumbnails) = (session, thumbnails) }
 
         func clear() {
             roots = []
@@ -290,12 +296,15 @@ struct OutlineView: NSViewRepresentable {
                 case .list(let nodes): roots = nodes
                 case .groups(let groups): roots = groups
                 }
-                if same, session.phase == .scanning { for id in growing { sorted[id] = nil } } else { sorted = [:] }
+                // The first time, folders that are read again still have their earlier rows.
+                let live = session.phase == .scanning && scanning
+                scanning = session.phase == .scanning
+                if same, live { for id in growing { sorted[id] = nil } } else { sorted = [:] }
                 sorted[ObjectIdentifier(self)] = nil
                 growing = []
                 outline.reloadData()
                 // Rows stay open while the same folders fill up.
-                if isTree, let root = roots[0] as? Node, !same || session.phase != .scanning || !outline.isItemExpanded(root) { restore(root) }
+                if isTree, let root = roots[0] as? Node, !same || session.phase != .scanning || !session.rescanned.isEmpty || !outline.isItemExpanded(root) { restore(root) }
                 // Show the files of each group, unless expanding them would take long.
                 if case .groups(let groups) = content, groups.count <= 1000 { groups.forEach { outline.expandItem($0) } }
             }
@@ -418,7 +427,8 @@ struct OutlineView: NSViewRepresentable {
                 switch kind {
                 case .name:
                     text = node.displayName
-                    cell.imageView?.image = Icons.image(node)
+                    cell.show(node, thumbnail: thumbnails && node.isLeaf)
+                    cell.showTags(node.isReal && session.tree?.isLocal == true ? node.path : nil)
                     secondary = !node.isReal || node.flags.contains(.hidden)
                     cell.badge(node)
                     cell.progress.value = progress
@@ -442,8 +452,9 @@ struct OutlineView: NSViewRepresentable {
                 switch kind {
                 case .name:
                     text = "\(group.files.count) × \(group.files.first?.name ?? "")"
-                    cell.imageView?.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: String(localized: "Duplicates"))
-                    cell.toolTip = "\(group.algorithm.rawValue) \(group.hash)"
+                    cell.show(NSImage(systemSymbolName: thumbnails ? "photo.on.rectangle.angled" : "square.on.square", accessibilityDescription: String(localized: "Duplicates")))
+                    cell.toolTip = group.hash.isEmpty ? nil : "\(group.algorithm.rawValue) \(group.hash)"
+                    cell.showTags(nil)
                     cell.badge(nil)
                     cell.progress.value = nil
                 case .physical: text = Format.size(group.physical)
@@ -570,6 +581,10 @@ private final class LeadingScrollView: NSScrollView {
 private final class TextCell: NSTableCellView {
     private let status = NSImageView()
     let progress = ProgressBadge()
+    private let dots = TagDots()
+    private var side: NSLayoutConstraint?
+    // The item that this cell shows now. Tags and small images can arrive after it moved on to another one.
+    private var path: String?
 
     init(_ column: Column) {
         super.init(frame: .zero)
@@ -593,15 +608,25 @@ private final class TextCell: NSTableCellView {
             addSubview(status)
             progress.translatesAutoresizingMaskIntoConstraints = false
             addSubview(progress)
+            dots.translatesAutoresizingMaskIntoConstraints = false
+            dots.setContentCompressionResistancePriority(.required, for: .horizontal)
+            addSubview(dots)
+            image.imageScaling = .scaleProportionallyUpOrDown
             imageView = image
+            let side = image.widthAnchor.constraint(equalToConstant: 16)
+            self.side = side
             NSLayoutConstraint.activate([
                 image.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2), image.centerYAnchor.constraint(equalTo: centerYAnchor),
-                image.widthAnchor.constraint(equalToConstant: 16), image.heightAnchor.constraint(equalToConstant: 16),
+                side, image.heightAnchor.constraint(equalTo: image.widthAnchor),
+                dots.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 4), dots.centerYAnchor.constraint(equalTo: centerYAnchor),
+                dots.trailingAnchor.constraint(lessThanOrEqualTo: status.leadingAnchor, constant: -4),
                 progress.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2), progress.centerYAnchor.constraint(equalTo: centerYAnchor),
                 status.trailingAnchor.constraint(equalTo: progress.leadingAnchor), status.centerYAnchor.constraint(equalTo: centerYAnchor)
             ])
             leading = label.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 6)
             trailing = label.trailingAnchor.constraint(lessThanOrEqualTo: status.leadingAnchor, constant: -4)
+            // The dots stay right behind the name instead of moving to the other side.
+            label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         }
         let direction: NSUserInterfaceLayoutDirection = Localization.shared.state.rightToLeft ? .rightToLeft : .leftToRight
         for view in [self] + subviews { view.userInterfaceLayoutDirection = direction }
@@ -612,10 +637,29 @@ private final class TextCell: NSTableCellView {
 
     override var backgroundStyle: NSView.BackgroundStyle { didSet { progress.needsDisplay = true } }
 
+    func show(_ image: NSImage?, side: CGFloat = 16) {
+        imageView?.image = image
+        if self.side?.constant != side { self.side?.constant = side }
+    }
+
+    func show(_ node: Node, thumbnail: Bool) {
+        path = node.path
+        guard thumbnail, let path else { return show(Icons.image(node)) }
+        let image = Thumbnails.image(path, isNeeded: { [weak self] in self?.path == path }) { [weak self] in self?.show($0, side: 40) }
+        show(image ?? Icons.image(node), side: 40)
+    }
+
+    func showTags(_ path: String?) {
+        self.path = path ?? self.path
+        dots.tags = path.flatMap { path in TagCache.shared.tags(path) { [weak self] tags in if self?.path == path { self?.dots.tags = tags } } } ?? []
+    }
+
     func badge(_ node: Node?) {
+        let protected = ProtectedFolders.list()
         let info: (String, String)? = if let node {
             if DeletionQueue.shared.isInReview(node.path) { ("text.badge.minus", String(localized: "In the deletion queue")) }
             else if node.flags.contains(.unreadable) { ("lock.fill", String(localized: "MacDirStat can’t read this item")) }
+            else if !protected.isEmpty, !node.isLeaf, protected.contains(node.path) { ("lock.shield", String(localized: "Protected folder")) }
             else if node.flags.contains(.cloudOnly) { ("icloud.and.arrow.down", String(localized: "Only in the cloud")) }
             else if node.flags.contains(.skippedMount) { ("externaldrive", String(localized: "Another volume. Scan it separately.")) }
             else if node.flags.contains(.sharedLink) { ("link", String(localized: "Hard link. Its size is counted at another path.")) }

@@ -176,10 +176,10 @@ enum StressChecks {
         for text in ["[]", "[{}]", "[1, null, \"x\"]", "[{\"Name\": null, \"Logical Size\": 1e300, \"Physical Size\": true, \"WinDirStat Attributes\": [1]}]", String(repeating: "[", count: 100_000)] { try open(text, work, type: "json") }
 
         // Dates of files on odd disks can be anything.
-        let tree = FileTree(root: Node("/x", .folder))
+        let tree = FileTree(root: Node.make("/x", .folder))
         tree.root.flags = .root
         for date in [Int64.min, -1, 0, 253_402_300_800, 67_767_976_233_532_799, 67_768_036_191_676_799, .max] {
-            let node = Node("\(date)", .file)
+            let node = Node.make("\(date)", .file)
             (node.modified, node.parent) = (date, tree.root)
             tree.root.children.append(node)
         }
@@ -246,10 +246,10 @@ enum StressChecks {
 
     static func oddHistory(_ work: String) throws {
         History.folder = URL(fileURLWithPath: work + "/History")
-        let root = Node("/x", .folder)
+        let root = Node.make("/x", .folder)
         root.flags = .root
         for name in odd {
-            let folder = Node(name, .folder), file = Node("in " + name, .file)
+            let folder = Node.make(name, .folder), file = Node.make("in " + name, .file)
             (folder.parent, file.parent) = (root, folder)
             (file.physical, file.logical) = (5_000_000, 5_000_000)
             folder.children = [file]
@@ -270,7 +270,7 @@ enum StressChecks {
         func load(_ text: String) throws {
             guard let old = try? History.load(try History.save(text, paths: ["/x"], date: Date(), size: 1, items: 1)) else { return }
             _ = Comparison.run(old, old, logical: false, progress: TaskProgress())
-            let empty = FileTree(root: Node("/x", .folder))
+            let empty = FileTree(root: Node.make("/x", .folder))
             _ = Comparison.run(old, empty, logical: false, progress: TaskProgress()).reduce(0) { $0 + $1.change }
             _ = Comparison.run(empty, old, logical: true, progress: TaskProgress())
         }
@@ -295,10 +295,10 @@ enum StressChecks {
     // Servers can have a file and a folder with the same name.
     static func sameNames(_ work: String) throws {
         func make(_ sizes: [Int64], folder: Int64) -> FileTree {
-            let root = Node("s3://b", .volume)
+            let root = Node.make("s3://b", .volume)
             root.flags = .root
-            for size in sizes { let node = Node("same", .file); (node.physical, node.logical, node.parent) = (size, size, root); root.children.append(node) }
-            let inside = Node("same", .folder), file = Node("x", .file)
+            for size in sizes { let node = Node.make("same", .file); (node.physical, node.logical, node.parent) = (size, size, root); root.children.append(node) }
+            let inside = Node.make("same", .folder), file = Node.make("x", .file)
             (inside.parent, file.parent, file.physical, file.logical) = (root, inside, folder, folder)
             inside.children = [file]
             root.children.append(inside)
@@ -504,7 +504,7 @@ enum StressChecks {
             (info.f_blocks, info.f_bavail, info.f_bsize) = (blocks, free, 4096)
             let space = VolumeSpace(total: info.totalBytes, free: info.freeBytes)
             check(space.total >= 0 && space.free >= 0 && space.free <= space.total, "\(blocks) blocks: \(space)")
-            let root = Node("/Volumes/x", .volume), file = Node("a", .file)
+            let root = Node.make("/Volumes/x", .volume), file = Node.make("a", .file)
             (file.physical, file.logical, file.parent) = (.max, .max, root)
             root.children = [file]
             use(FileTree(root: root, spaces: [ObjectIdentifier(root): space]), work)
@@ -538,11 +538,11 @@ enum StressChecks {
     static func extremeGraphs(_ work: String) throws {
         var random = Random(7)
         for round in 0..<40 {
-            let root = Node("/x", .folder)
+            let root = Node.make("/x", .folder)
             root.flags = .root
             var folders = [root]
             for index in 0..<200 {
-                let parent = folders.randomElement(using: &random)!, node = Node("n\(index).e\(index % 30)", index % 3 == 0 ? .folder : .file)
+                let parent = folders.randomElement(using: &random)!, node = Node.make("n\(index).e\(index % 30)", index % 3 == 0 ? .folder : .file)
                 node.parent = parent
                 parent.children.append(node)
                 if node.kind == .folder { folders.append(node) } else { node.physical = Int64.random(in: 0...(.max / 300), using: &random) >> Int64.random(in: 0...60, using: &random); node.logical = node.physical }
