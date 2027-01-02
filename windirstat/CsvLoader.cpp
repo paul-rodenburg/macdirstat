@@ -183,16 +183,33 @@ static std::string ToTimePoint(const FILETIME& fileTime)
 
 static FILETIME FromTimeString(const std::wstring_view time)
 {
-    // Expected format: YYYY-MM-DDTHH:MM:SSZ
-    SYSTEMTIME utc = {};
-    if (time.size() < (std::size("YYYY-MM-DDTHH:MM:SS") - 1) || time[10] != 'T' ||
-        swscanf_s(time.data(), L"%4hu-%2hu-%2huT%2hu:%2hu:%2hu",
-        &utc.wYear, &utc.wMonth, &utc.wDay,
-        &utc.wHour, &utc.wMinute, &utc.wSecond) != 6) return {};
+    // FILETIME can represent years beyond 9999. Check the separators relative to the year.
+    constexpr std::wstring_view fields = L"-MM-DDTHH:MM:SS";
+    const auto yearLength = time.find(L'-');
+    if ((yearLength != 4 && yearLength != 5) || time.size() < yearLength + fields.size()) return {};
+    const auto date = time.substr(yearLength);
+    if (date[3] != L'-' || date[6] != L'T' || date[9] != L':' || date[12] != L':') return {};
 
-    FILETIME ft = {};
-    SystemTimeToFileTime(&utc, &ft);
-    return ft;
+    const auto read = [](const std::wstring_view digits, WORD& field)
+    {
+        unsigned int value = 0;
+        for (const auto digit : digits)
+        {
+            if (digit < L'0' || digit > L'9') return false;
+            value = value * 10 + static_cast<unsigned int>(digit - L'0');
+        }
+        if (value > USHRT_MAX) return false;
+        field = static_cast<WORD>(value);
+        return true;
+    };
+    SYSTEMTIME utc{};
+    if (!read(time.substr(0, yearLength), utc.wYear) ||
+        !read(date.substr(1, 2), utc.wMonth) || !read(date.substr(4, 2), utc.wDay) ||
+        !read(date.substr(7, 2), utc.wHour) || !read(date.substr(10, 2), utc.wMinute) ||
+        !read(date.substr(13, 2), utc.wSecond)) return {};
+
+    FILETIME ft{};
+    return SystemTimeToFileTime(&utc, &ft) ? ft : FILETIME{};
 }
 
 // Report-only bits distinguish inherited failures and distributions embedded under a host folder.
@@ -297,8 +314,7 @@ bool ImportedScan::Add(const auto& field)
         }
     }
 
-    // Rows are written parent-before-child, so a row under a multi-root container whose parent
-    // cannot be resolved is one of the scan roots and keeps its full path as its name
+    // Rows are parent-before-child; an unresolved multi-root child is a scan root and keeps its full path.
     const bool isMultiRoot = parent == nullptr && root != nullptr &&
         root->IsTypeOrFlag(IT_MYCOMPUTER);
     const bool isMtpRoot = isMtp && (isRoot || isMultiRoot);
@@ -405,8 +421,9 @@ static CItem* LoadResultsCsv(ReportReader& reader)
 static CItem* LoadResultsJson(ReportReader& reader)
 {
     // Build the same column-name → field-index mapping reused from CSV
+    const auto columns = GetScanColumns();
     std::unordered_map<std::string, size_t> keyToField;
-    for (auto [index, name] : std::views::enumerate(GetScanColumns()))
+    for (const auto [index, name] : std::views::enumerate(columns))
         keyToField.emplace(WideToUtf8(name), static_cast<size_t>(index));
 
     ImportedScan scan;
@@ -449,7 +466,7 @@ static CItem* LoadResultsJson(ReportReader& reader)
         const auto field = keyToField.find(decoded);
         if (field == keyToField.end() || std::exchange(seen[field->second], true)) continue;
 
-        // Parse value (string or bare numeric)
+        // Parse value (quoted string or bare literal/number)
         const char* valp = colon + 1;
         while (*valp == ' ' || *valp == '\t') ++valp;
 
@@ -463,7 +480,7 @@ static CItem* LoadResultsJson(ReportReader& reader)
         }
         else
         {
-            // Bare numeric — strip trailing comma if present
+            // Bare token (e.g. number or null) — strip trailing comma if present
             value = valp;
             if (value.ends_with(',')) value.remove_suffix(1);
         }
@@ -491,7 +508,8 @@ CItem* LoadResults(const std::wstring& path)
 struct ScanReport
 {
     std::vector<const CItem*> items;
-    std::unordered_map<const CItem*, LONGLONG> adjustedSizes;
+    // Apply adjustments in the same unsigned arithmetic as the stored sizes.
+    std::unordered_map<const CItem*, ULONGLONG> adjustedSizes;
 
     struct Fields
     {
@@ -818,7 +836,7 @@ static bool SavePermissionsCsv(std::ofstream& outf, const std::vector<std::wstri
 static bool SavePermissionsJson(std::ofstream& outf, const std::vector<std::wstring>& cols,
     const std::span<const CItemPerm* const> items)
 {
-    // cols order: NAME, ACCOUNT, ACCESS, RIGHTS, APPLIES_TO, MASK, INHERITED
+    // cols order: NAME, ACCOUNT, ACCESS, RIGHTS, APPLIES_TO, MASK, INHERITANCE
     return SaveJson(outf, cols, items, [&](const CItemPerm* item, const auto& keys, std::string& buffer)
     {
         std::format_to(std::back_inserter(buffer),

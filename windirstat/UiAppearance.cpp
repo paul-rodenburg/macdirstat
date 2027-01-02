@@ -44,6 +44,7 @@ HFONT GetAppFont(const HWND window)
     // System font sizes can retain a different text scale after RDP reconnects. Use a stable 9-point baseline.
     metrics.lfMessageFont.lfHeight = -MulDiv(9 * percent, dpi, 72 * 100);
     metrics.lfMessageFont.lfWidth = 0;
+
     // Keep fonts alive for controls that still use them, and reuse identical metrics after a settings broadcast.
     static std::map<std::array<BYTE, sizeof(LOGFONTW)>, CFont> fonts;
     const auto fontKey = std::bit_cast<std::array<BYTE, sizeof(LOGFONTW)>>(metrics.lfMessageFont);
@@ -283,6 +284,7 @@ static void RecolorScaledMenuScrollArrows(const HWND window, const HDC dc)
         const GdiObjectSelection selectBitmap(&memory, &bitmap);
         if (!BitBlt(memory, 0, 0, band.Width(), band.Height(),
             dc, band.left, band.top, SRCCOPY) || !GdiFlush()) continue;
+
         // Recolor only native text pixels, preserving arrow geometry and disabled glyphs.
         for (int pixel = 0; pixel < band.Width() * band.Height(); ++pixel)
             if ((pixels[pixel] & 0xFFFFFF) == source) pixels[pixel] = (pixels[pixel] & 0xFF000000) | replacement;
@@ -359,7 +361,7 @@ static LRESULT CALLBACK ScaledMenuSubclass(const HWND window, const UINT message
     if (message == WM_NCDESTROY)
     {
         std::vector<HMENU> menus;
-        for (const auto& [_, item] : s_scaledMenuItems)
+        for (const auto& item : s_scaledMenuItems | std::views::values)
             if (item->owner == window) menus.push_back(item->menu);
         for (const auto menu : menus) RestoreScaledMenu(menu);
         RemoveWindowSubclass(window, ScaledMenuSubclass, id);
@@ -374,7 +376,7 @@ static LRESULT CALLBACK ScaledMenuSubclass(const HWND window, const UINT message
         MENUBARINFO menu{ .cbSize = sizeof(menu) };
         if (GetMenuBarInfo(popup, OBJID_CLIENT, 0, &menu) && s_scaledMenuBackgrounds.contains(menu.hMenu))
         {
-            const DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUNDSMALL;
+            constexpr DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUNDSMALL;
             DwmSetWindowAttribute(popup, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
             const COLORREF border = DarkMode::SystemColor(COLOR_3DLIGHT);
             DwmSetWindowAttribute(popup, DWMWA_BORDER_COLOR, &border, sizeof(border));
@@ -411,8 +413,13 @@ static void DrawScaledButton(const HWND window, const HDC dc)
     const int themeState = (check == BST_CHECKED ? 4 : 0) +
         (!enabled ? 4 : (state & BST_PUSHED) != 0 ? 3 : (state & BST_HOT) != 0 ? 2 : 1);
     const SmartPointer theme(CloseThemeData, OpenThemeData(window, VSCLASS_BUTTON));
-    SIZE nativeSize{ ScaleForScreenDpi(13, window), ScaleForScreenDpi(13, window) };
-    if (theme.IsValid()) GetThemePartSize(theme, dc, part, themeState, nullptr, TS_TRUE, &nativeSize);
+    SIZE nativeSize{};
+    if (!theme.IsValid() || FAILED(GetThemePartSize(theme, dc, part, themeState, nullptr, TS_TRUE, &nativeSize)) ||
+        nativeSize.cx <= 0 || nativeSize.cy <= 0)
+    {
+        const int fallbackSize = ScaleForScreenDpi(13, window);
+        nativeSize = { fallbackSize, fallbackSize };
+    }
     const int percent = GetFontSizePercent(window);
     const int glyphWidth = MulDiv(nativeSize.cx, percent, 100);
     const int glyphHeight = MulDiv(nativeSize.cy, percent, 100);
@@ -439,6 +446,7 @@ static void DrawScaledButton(const HWND window, const HDC dc)
         // Preserve the parent's background color when it supplies the per-DC stock brush.
         memory.SetDCBrushColor(GetDCBrushColor(dc));
         FillRect(memory, &nativeRect, background);
+
         // Use geometry to avoid stretching theme bitmaps; keep native high-contrast rendering.
         HIGHCONTRASTW contrast{ .cbSize = sizeof(contrast) };
         SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0);
@@ -649,7 +657,7 @@ void InitializeDialogFontAndSize(const HWND dialog, const SIZE minimumDlu)
         // Windows can clip the initial frame to the screen while leaving controls at their full template positions.
         CRect margin(0, 0, 7, 7);
         MapDialogRect(dialog, &margin);
-        for (const auto& [control, rect] : controls)
+        for (const auto& rect : controls | std::views::values)
         {
             content.right = std::max(content.right, rect.right + margin.right);
             content.bottom = std::max(content.bottom, rect.bottom + margin.bottom);
@@ -799,7 +807,7 @@ void CDC::DrawTreeExpander(const CRect& nodeRect, const bool expanded)
 }
 
 // -----------------------------------------------------------------------------
-//  CMenu
+// CMenu
 // -----------------------------------------------------------------------------
 CMenu& CMenu::operator=(CMenu&& other) noexcept
 {

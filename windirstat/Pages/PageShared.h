@@ -8,7 +8,9 @@
 
 #include "pch.h"
 
-// Pages validate drafts first, commit settings together, then apply effects against the new values.
+// -----------------------------------------------------------------------------
+// CSettingsPage - Base class for staged, validated settings pages
+// -----------------------------------------------------------------------------
 class CSettingsPage : public MessageTarget<CSettingsPage, CDialog>
 {
 public:
@@ -147,7 +149,7 @@ private:
     LRESULT OnRequestedPageChanged(WPARAM wParam, LPARAM lParam);
 
     bool EnsurePageCreated(int index);
-    bool SelectPage(int index);
+    bool SelectPage(int active);
     void ApplyPages(UINT command);
 
     struct Page

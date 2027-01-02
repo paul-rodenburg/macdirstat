@@ -427,6 +427,7 @@ void CCloudConnectionDlg::FitEditor()
 {
     const auto* page = ActivePage();
     if (!page) return;
+
     // Move a tall editor up to keep its footer on screen.
     const CRect workArea = GetWorkArea(Handle());
     const int height = EditorHeight(*page, workArea);
@@ -673,11 +674,11 @@ void CDrivesList::SelectItem(const CDriveItem* item)
     SetItemState(i, LVIS_SELECTED, LVIS_SELECTED);
 }
 
-void CDrivesList::OnDoubleClick(NMHDR* header, LRESULT* pResult)
+void CDrivesList::OnDoubleClick(NMHDR* pNMHDR, LRESULT* pResult)
 {
     *pResult = false;
 
-    const int i = HitTest(reinterpret_cast<NMITEMACTIVATE*>(header)->ptAction);
+    const int i = HitTest(reinterpret_cast<NMITEMACTIVATE*>(pNMHDR)->ptAction);
     if (i < 0) return;
 
     constexpr UINT selection = LVIS_SELECTED | LVIS_FOCUSED;
@@ -985,8 +986,7 @@ bool CSelectDrivesDlg::SaveSelection()
         // Persist manual selection independently of the active scan mode.
         if (selected) selectedDrives.emplace_back(item->GetDrive());
 
-        // m_drives is the set of paths actually handed to the scanner
-        // Keep "All Local Drives" limited to direct filesystem volumes
+        // Keep m_drives ("All Local Drives") limited to direct filesystem volumes passed to the scanner.
         if ((m_radio == RADIO_TARGET_DRIVES_ALL && item->IsLocalVolume()) ||
             (m_radio == RADIO_TARGET_DRIVES_SUBSET && selected))
         {
@@ -1251,7 +1251,7 @@ bool CSelectCloudDlg::OnInitDialog()
     const auto heading = GetDlgItem(IDC_REMOTE_RECENT_LABEL);
     m_headingFont.Attach(CFont(heading.GetFont(), FW_BOLD).Detach());
     heading.SetFont(m_headingFont);
-    const std::array columns{ IDS_REMOTE_TARGET, IDS_REMOTE_PROVIDER, IDS_S3_ENDPOINT };
+    constexpr std::array columns{ IDS_REMOTE_TARGET, IDS_REMOTE_PROVIDER, IDS_S3_ENDPOINT };
     for (const auto [index, key] : std::views::enumerate(columns))
     {
         auto label = Localization::Lookup(key);

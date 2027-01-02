@@ -7,7 +7,7 @@
 #include "pch.h"
 
 // -----------------------------------------------------------------------------
-//  List selection
+// List selection
 // -----------------------------------------------------------------------------
 std::span<const RouteEntry> CListCtrl::Routes()
 {
@@ -109,6 +109,7 @@ bool CListCtrl::BeginDragSelect(const int row, const UINT nFlags)
         m_dragAdditive = false;
         m_dragInvert = false;
     }
+
     // Owner-drawn ListView does not always repaint the previous focused row when LVIS_FOCUSED moves.
     if (prevFocus >= 0 && prevFocus != row) RedrawItems(prevFocus, prevFocus);
 
@@ -154,8 +155,7 @@ void CListCtrl::UpdateDragSelect(const CPoint point)
         const auto [newFirst, newLast] = std::minmax({ m_dragAnchor, row });
         m_dragCurrent = row;
 
-        // The tree hides selected descendants while their parent is selected. Restore the
-        // unfiltered selection before a span shrinks or Ctrl toggles a previously selected row.
+        // Restore hidden selected descendants before a span shrinks or Ctrl toggles a previously selected row.
         if (m_dragAdditive || newFirst > oldFirst || newLast < oldLast)
         {
             for (const int r : m_dragExcludedRows) SetItemState(r, LVIS_SELECTED, LVIS_SELECTED);
@@ -289,7 +289,7 @@ void CListCtrl::OnDestroy()
 }
 
 // -----------------------------------------------------------------------------
-//  Class-owned theme drawing
+// Class-owned theme drawing
 // -----------------------------------------------------------------------------
 MessageResult CDarkHeaderListCtrl::OnNotify(const WPARAM wParam, const LPARAM lParam)
 {
@@ -310,8 +310,10 @@ void CSplitterWnd::DrawBackground(CDC& dc, const CRect& rect) const
     {
         paneEdge = GetSysColor(COLOR_3DSHADOW);
         const SmartPointer toolbarTheme(CloseThemeData, OpenThemeData(m_hWnd, VSCLASS_TOOLBAR));
-        if (toolbarTheme.IsValid())
-            GetThemeColor(toolbarTheme, TP_BUTTON, 0, TMT_EDGESHADOWCOLOR, &paneEdge);
+        COLORREF themeEdge{};
+        if (toolbarTheme.IsValid() &&
+            SUCCEEDED(GetThemeColor(toolbarTheme, TP_BUTTON, 0, TMT_EDGESHADOWCOLOR, &themeEdge)))
+            paneEdge = themeEdge;
     }
 
     dc.FillSolidRect(rect, DarkMode::SystemColor(DarkMode::IsDarkModeActive() ? COLOR_WINDOWFRAME : COLOR_BTNFACE));
@@ -392,7 +394,7 @@ void CStatusBar::OnPaint()
     dc.SetBkMode(TRANSPARENT);
 
     const auto rects = LayoutPanes();
-    for (const auto& [pane, rectLayout] : std::views::zip(m_panes, rects))
+    for (const auto [pane, rectLayout] : std::views::zip(m_panes, rects))
     {
         CRect rect = rectLayout;
         const COLORREF background = DarkMode::IsDarkModeActive() ?
@@ -821,7 +823,7 @@ void CTabControl::LayoutActivePane()
 }
 
 // -----------------------------------------------------------------------------
-//  Toolbar images
+// Toolbar images
 // -----------------------------------------------------------------------------
 int CToolBar::AddImage(const CBitmap& bmp)
 {
